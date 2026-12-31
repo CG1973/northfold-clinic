@@ -1,0 +1,444 @@
+{
+  "entities": {
+    "Doctor": {
+      "title": "Doctor",
+      "description": "Public profile for a clinic specialist stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "doctorId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "nameBn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "specialty": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "specialtyBn": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "qualifications": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "professionalDetails": { "type": "string", "maxLength": 360 },
+        "professionalDetailsBn": { "type": "string", "maxLength": 400 },
+        "attachedHospital": { "type": "string", "maxLength": 200 },
+        "attachedHospitalBn": { "type": "string", "maxLength": 240 },
+        "chamberSummary": { "type": "string", "maxLength": 240 },
+        "chamberSummaryBn": { "type": "string", "maxLength": 280 },
+        "displayOrder": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "doctorId",
+        "name",
+        "nameBn",
+        "specialty",
+        "specialtyBn",
+        "qualifications",
+        "displayOrder",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Schedule": {
+      "title": "Schedule",
+      "description": "Doctor session schedule and admin-configured maximum patient capacity.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "labelBn": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "sessionType": { "type": "string", "enum": ["morning", "afternoon", "evening", "general"] },
+        "weekdays": { "type": "array" },
+        "startTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "endTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "displayTime": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "displayTimeBn": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "maxCapacity": { "type": "integer" },
+        "isEnabled": { "type": "boolean" },
+        "specialDates": { "type": "array" },
+        "temporaryNote": { "type": "string", "maxLength": 240 },
+        "temporaryNoteBn": { "type": "string", "maxLength": 280 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId",
+        "doctorId",
+        "label",
+        "labelBn",
+        "sessionType",
+        "weekdays",
+        "startTime",
+        "endTime",
+        "displayTime",
+        "displayTimeBn",
+        "maxCapacity",
+        "isEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailySlot": {
+      "title": "DailySlot",
+      "description": "Aggregate capacity and monotonic serial state for one doctor session on one date (no PII).",
+      "type": "object",
+      "properties": {
+        "slotId": { "type": "string", "minLength": 4, "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appointmentDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "maxCapacity": { "type": "integer" },
+        "bookedCount": { "type": "integer" },
+        "lastSerial": { "type": "integer" },
+        "isOpen": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "slotId",
+        "doctorId",
+        "sessionId",
+        "appointmentDate",
+        "maxCapacity",
+        "bookedCount",
+        "lastSerial",
+        "isOpen",
+        "updatedAt"
+      ]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Private appointment record containing patient PII. Readable only by authorized admin.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string", "minLength": 6, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "confirmationId": { "type": "string", "minLength": 8, "maxLength": 32, "pattern": "^SRK-[0-9]{6}-[A-Z0-9]{6}$" },
+        "patientName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "patientPhone": { "type": "string", "pattern": "^[6-9][0-9]{9}$" },
+        "doctorId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "doctorSpecialty": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "sessionId": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionLabel": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "appointmentDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "appointmentTime": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "serialNumber": { "type": "integer" },
+        "patientsAheadAtBooking": { "type": "integer" },
+        "bookingStatus": { "type": "string", "enum": ["confirmed", "arrived", "completed", "cancelled", "no_show"] },
+        "bookingSource": { "type": "string", "enum": ["online", "walk-in"] },
+        "lookupHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "lockHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "verifyHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appointmentId",
+        "confirmationId",
+        "patientName",
+        "patientPhone",
+        "doctorId",
+        "doctorName",
+        "doctorSpecialty",
+        "sessionId",
+        "sessionLabel",
+        "appointmentDate",
+        "appointmentTime",
+        "serialNumber",
+        "patientsAheadAtBooking",
+        "bookingStatus",
+        "bookingSource",
+        "lookupHash",
+        "lockHash",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookingLookup": {
+      "title": "BookingLookup",
+      "description": "Hash-keyed receipt allowing single-patient verification without exposing phone numbers or public lists.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string", "minLength": 6, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "confirmationId": { "type": "string", "minLength": 8, "maxLength": 32, "pattern": "^SRK-[0-9]{6}-[A-Z0-9]{6}$" },
+        "patientName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "doctorId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "doctorSpecialty": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "sessionId": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionLabel": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "appointmentDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "appointmentTime": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "serialNumber": { "type": "integer" },
+        "patientsAheadAtBooking": { "type": "integer" },
+        "bookingStatus": { "type": "string", "enum": ["confirmed", "arrived", "completed", "cancelled", "no_show"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appointmentId",
+        "confirmationId",
+        "patientName",
+        "doctorId",
+        "doctorName",
+        "doctorSpecialty",
+        "sessionId",
+        "sessionLabel",
+        "appointmentDate",
+        "appointmentTime",
+        "serialNumber",
+        "patientsAheadAtBooking",
+        "bookingStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookingVerification": {
+      "title": "BookingVerification",
+      "description": "PII-free public QR verification record exposing only doctor, date, time, serial number, confirmation ID, and status.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string", "minLength": 6, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "confirmationId": { "type": "string", "minLength": 8, "maxLength": 32, "pattern": "^SRK-[0-9]{6}-[A-Z0-9]{6}$" },
+        "doctorId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "doctorSpecialty": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "sessionId": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionLabel": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "appointmentDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "appointmentTime": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "serialNumber": { "type": "integer" },
+        "bookingStatus": { "type": "string", "enum": ["confirmed", "arrived", "completed", "cancelled", "no_show"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appointmentId",
+        "confirmationId",
+        "doctorId",
+        "doctorName",
+        "doctorSpecialty",
+        "sessionId",
+        "sessionLabel",
+        "appointmentDate",
+        "appointmentTime",
+        "serialNumber",
+        "bookingStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookingLock": {
+      "title": "BookingLock",
+      "description": "SHA-256 hash lock preventing duplicate bookings by the same mobile number per doctor/session/date.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string", "minLength": 6, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appointmentDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appointmentId", "doctorId", "sessionId", "appointmentDate", "createdAt"]
+    },
+    "Holiday": {
+      "title": "Holiday",
+      "description": "Clinic-wide or doctor-specific holiday date.",
+      "type": "object",
+      "properties": {
+        "holidayId": { "type": "string", "minLength": 10, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "scope": { "type": "string", "enum": ["clinic", "doctor"] },
+        "doctorId": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "reasonBn": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["holidayId", "date", "scope", "reason", "createdAt"]
+    },
+    "ClinicSettings": {
+      "title": "ClinicSettings",
+      "description": "Public clinic metadata, contact numbers, hours, and permanent booking URL.",
+      "type": "object",
+      "properties": {
+        "clinicName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "clinicNameBn": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "address": { "type": "string", "minLength": 4, "maxLength": 240 },
+        "addressBn": { "type": "string", "minLength": 4, "maxLength": 280 },
+        "appointmentPhone": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "medicinePhone": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "hours": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "weeklyHoliday": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "publicBookingUrl": { "type": "string", "maxLength": 260 },
+        "initialized": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clinicName",
+        "clinicNameBn",
+        "address",
+        "addressBn",
+        "appointmentPhone",
+        "medicinePhone",
+        "hours",
+        "weeklyHoliday",
+        "initialized",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized clinic administrator UID registry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 180 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "BookingCounter": {
+      "title": "BookingCounter",
+      "description": "Server/admin monotonic counter record for serial audit trail.",
+      "type": "object",
+      "properties": {
+        "counterId": { "type": "string", "minLength": 4, "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appointmentDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "lastSerial": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["counterId", "doctorId", "sessionId", "appointmentDate", "lastSerial", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only audit trail for administrative actions.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 4, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 360 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actorUid", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "MasterAdmin": {
+      "title": "MasterAdmin",
+      "description": "Platform-level Master Administrator UID record. Writable only via Firebase Console or trusted server tooling.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 180 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["master_admin"] },
+        "status": { "type": "string", "enum": ["active", "suspended", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "ClinicAdmin": {
+      "title": "ClinicAdmin",
+      "description": "Per-clinic administrator UID record strictly scoped to explicit assignedClinicIds.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 180 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["clinic_admin"] },
+        "assignedClinicIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "suspended", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "assignedClinicIds", "status", "createdAt", "updatedAt"]
+    },
+    "Clinic": {
+      "title": "Clinic",
+      "description": "Tenant clinic record for isolated multi-clinic subcollections.",
+      "type": "object",
+      "properties": {
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "nameBn": { "type": "string", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["active", "setup_pending", "suspended"] },
+        "isLegacyRoot": { "type": "boolean" },
+        "branding": { "type": "object" },
+        "contact": { "type": "object" },
+        "settings": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clinicId", "slug", "name", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/doctors/{doctorId}": {
+      "schema": { "$ref": "#/entities/Doctor" },
+      "description": "Publicly readable clinic doctor profiles managed exclusively by admin."
+    },
+    "/schedules/{sessionId}": {
+      "schema": { "$ref": "#/entities/Schedule" },
+      "description": "Doctor session schedules and admin-configured maximum capacities."
+    },
+    "/daily_slots/{slotId}": {
+      "schema": { "$ref": "#/entities/DailySlot" },
+      "description": "Aggregate capacity counters and monotonic serial pointers per doctor session date."
+    },
+    "/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Private patient bookings readable and updatable only by authorized admin."
+    },
+    "/booking_lookups/{lookupId}": {
+      "schema": { "$ref": "#/entities/BookingLookup" },
+      "description": "SHA-256 hash-keyed appointment lookup receipts with list disabled."
+    },
+    "/booking_verifications/{verifyId}": {
+      "schema": { "$ref": "#/entities/BookingVerification" },
+      "description": "PII-free SHA-256 hash-keyed personal QR verification records with list disabled."
+    },
+    "/booking_locks/{lockId}": {
+      "schema": { "$ref": "#/entities/BookingLock" },
+      "description": "SHA-256 duplicate-prevention locks per doctor/session/date/phone."
+    },
+    "/holidays/{holidayId}": {
+      "schema": { "$ref": "#/entities/Holiday" },
+      "description": "Clinic-wide and doctor-specific holiday dates."
+    },
+    "/clinic_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ClinicSettings" },
+      "description": "Public clinic details, hours, contact phones, and booking URL."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized clinic administrator UID registry."
+    },
+    "/booking_counters/{counterId}": {
+      "schema": { "$ref": "#/entities/BookingCounter" },
+      "description": "Admin-only monotonic serial counters for reporting and Cloud Functions."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only administrative audit logs."
+    },
+    "/master_admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/MasterAdmin" },
+      "description": "Platform Master Admin UID registry (client writes completely denied)."
+    },
+    "/clinic_admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/ClinicAdmin" },
+      "description": "Clinic Admin UID registry scoped to assignedClinicIds, managed exclusively by verified Master Admin."
+    },
+    "/clinics/{clinicId}": {
+      "schema": { "$ref": "#/entities/Clinic" },
+      "description": "Multi-clinic registry with tenant-isolated subcollections (doctors, schedules, holidays, daily_slots, settings, appointments, booking_locks, booking_counters, audit_logs)."
+    }
+  }
+}

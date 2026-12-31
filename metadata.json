@@ -1,0 +1,6 @@
+{
+  "name": "Surokkha Smart Appointment Booking",
+  "description": "Smart doctor appointment booking and clinic management system for Surokkha Doctor's Clinic & Medicine Shop, Court More, Bagbazar, Chandannagar.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
