@@ -58,6 +58,8 @@ function AppInner({ route, navigate }: AppInnerProps) {
   const [slotsById, setSlotsById] = useState<Record<string, DailySlot>>({});
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [settings, setSettings] = useState<ClinicSettings | null>(null);
+  const [tenantDoctors, setTenantDoctors] = useState<Doctor[]>([]);
+  const [tenantSchedules, setTenantSchedules] = useState<Schedule[]>([]);
   const [photoDraftsByClinic, setPhotoDraftsByClinic] = useState<
     Record<string, DoctorPhotoImportDraft[]>
   >({});
@@ -219,6 +221,41 @@ function AppInner({ route, navigate }: AppInnerProps) {
     }
     return tenant.clinic;
   }, [tenant.clinic, tenantMatchesRoute, settings]);
+
+  // Strictly isolated public doctor/schedule loader for non-legacy tenant clinics (e.g. /c/suniti).
+  // NEVER touches root Suraksha collections or INITIAL_DOCTORS.
+  useEffect(() => {
+    if (!activeClinic || isLegacySurakshaClinic(activeClinic)) {
+      setTenantDoctors([]);
+      setTenantSchedules([]);
+      return;
+    }
+    if (route.view !== 'patient' && route.view !== 'doctor') return;
+    let cancelled = false;
+    const clinicId = activeClinic.clinicId;
+    Promise.all([
+      getDocs(query(collection(db, 'clinics', clinicId, 'doctors'), limit(100))),
+      getDocs(query(collection(db, 'clinics', clinicId, 'schedules'), limit(200))),
+    ])
+      .then(([docSnap, schedSnap]) => {
+        if (cancelled) return;
+        const loadedDocs = docSnap.docs
+          .map((d) => d.data() as Doctor)
+          .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999) || a.name.localeCompare(b.name));
+        setTenantDoctors(loadedDocs);
+        setTenantSchedules(schedSnap.docs.map((d) => d.data() as Schedule));
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error(`Failed loading tenant clinic data for ${clinicId}:`, err);
+          setTenantDoctors([]);
+          setTenantSchedules([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeClinic, route.view]);
 
   // Dedicated Master Admin Authentication Portal (`/master`)
   if (route.view === 'master-placeholder') {
@@ -437,8 +474,8 @@ function AppInner({ route, navigate }: AppInnerProps) {
   return (
     <PatientPortal
       clinic={activeClinic}
-      doctors={isLegacyTenantReady ? mergedDoctors : []}
-      schedules={isLegacyTenantReady ? mergedSchedules : []}
+      doctors={isLegacyTenantReady ? mergedDoctors : tenantDoctors}
+      schedules={isLegacyTenantReady ? mergedSchedules : tenantSchedules}
       slotsById={isLegacyTenantReady ? slotsById : {}}
       holidays={isLegacyTenantReady ? holidays : []}
       lang={lang}

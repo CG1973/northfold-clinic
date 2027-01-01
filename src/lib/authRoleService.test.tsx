@@ -391,6 +391,37 @@ async function run() {
     }).status,
     'backend_unavailable'
   );
+  // Netlify static hosting intercepts POST requests with 400 text/plain "Bad request, missing form"
+  assert.equal(
+    classifyMasterBootstrapResponse({
+      ok: false,
+      httpStatus: 400,
+      contentType: 'text/plain; charset=utf-8',
+      data: null,
+      bodyText: 'Bad request, missing form',
+    }).status,
+    'backend_unavailable'
+  );
+  // Any other 400 response MUST fail closed
+  assert.equal(
+    classifyMasterBootstrapResponse({
+      ok: false,
+      httpStatus: 400,
+      contentType: 'text/plain; charset=utf-8',
+      data: null,
+      bodyText: 'Invalid token format',
+    }).status,
+    'error'
+  );
+  assert.equal(
+    classifyMasterBootstrapResponse({
+      ok: false,
+      httpStatus: 400,
+      contentType: 'application/json',
+      data: { error: 'Bad request' },
+    }).status,
+    'error'
+  );
 
   // 500 HTML / malformed JSON / 200 with failed checks MUST fail closed
   const serverErr = classifyMasterBootstrapResponse({

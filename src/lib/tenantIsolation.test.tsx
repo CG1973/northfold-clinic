@@ -386,6 +386,70 @@ async function run() {
   assert.deepEqual(parseRouteFromPathname('/master'), {
     view: 'master-placeholder',
   });
+  assert.deepEqual(parseRouteFromPathname('/masters'), {
+    view: 'master-placeholder',
+  });
+
+  // Short memorable URL aliases
+  assert.deepEqual(parseRouteFromPathname('/suniti'), {
+    view: 'patient',
+    clinicSlug: 'suniti',
+  });
+  assert.deepEqual(parseRouteFromPathname('/suniti/admin'), {
+    view: 'clinic-admin-login',
+    clinicSlug: 'suniti',
+  });
+  assert.deepEqual(parseRouteFromPathname('/suniti-admin'), {
+    view: 'clinic-admin-login',
+    clinicSlug: 'suniti',
+  });
+  assert.deepEqual(parseRouteFromPathname('/suniti/admin/dashboard'), {
+    view: 'clinic-admin-dashboard',
+    clinicSlug: 'suniti',
+  });
+  assert.deepEqual(parseRouteFromPathname('/suniti/doctor/doc-1'), {
+    view: 'doctor',
+    clinicSlug: 'suniti',
+    doctorId: 'doc-1',
+  });
+  assert.deepEqual(parseRouteFromPathname('/suniti/unknown/nested'), {
+    view: 'invalid-tenant',
+    clinicSlug: 'suniti',
+  });
+  assert.deepEqual(parseRouteFromPathname('/suraksha'), {
+    view: 'patient',
+    clinicSlug: 'suraksha',
+  });
+  assert.deepEqual(parseRouteFromPathname('/surokkha'), {
+    view: 'patient',
+    clinicSlug: 'suraksha',
+  });
+  assert.deepEqual(parseRouteFromPathname('/surokkha/admin'), {
+    view: 'clinic-admin-login',
+    clinicSlug: 'suraksha',
+  });
+  assert.deepEqual(parseRouteFromPathname('/suraksha-admin'), {
+    view: 'clinic-admin-login',
+    clinicSlug: 'suraksha',
+  });
+  assert.deepEqual(parseRouteFromPathname('/', '#/suniti'), {
+    view: 'patient',
+    clinicSlug: 'suniti',
+  });
+  assert.deepEqual(parseRouteFromPathname('/', '#/masters'), {
+    view: 'master-placeholder',
+  });
+
+  const appShortSunitiHtml = renderAppAt('/suniti');
+  assert.ok(appShortSunitiHtml.includes('Suniti Polyclinic'));
+  assert.ok(appShortSunitiHtml.includes('Doctor Directory Coming Soon'));
+  for (const forbidden of FORBIDDEN_SURAKSHA_MARKERS) {
+    assert.equal(
+      appShortSunitiHtml.includes(forbidden),
+      false,
+      `<App /> at /suniti leaked Suraksha marker: "${forbidden}"`
+    );
+  }
 
   console.log('ALL TENANT ISOLATION TESTS PASSED');
   process.exit(0);

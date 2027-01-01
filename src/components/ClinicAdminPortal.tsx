@@ -9,13 +9,11 @@ import {
 } from 'firebase/auth';
 import {
   AlertCircle,
-  Camera,
   CheckCircle2,
   Loader2,
   Lock,
   LogOut,
   ShieldCheck,
-  Trash2,
 } from 'lucide-react';
 import {
   canAccessClinic,
@@ -31,7 +29,7 @@ import {
 import { auth, db, googleProvider } from '../lib/firebase';
 import type { DoctorPhotoImportDraft } from '../lib/saasServiceInterfaces';
 import type { AuthorizedSessionRole, Clinic, Language } from '../types';
-import { DoctorPhotoImportModal } from './DoctorPhotoImportModal';
+import { TenantDoctorsManager } from './TenantDoctorsManager';
 
 interface Props {
   clinic: Clinic;
@@ -73,7 +71,6 @@ export function ClinicAdminPortal({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
 
   const clinicName = lang === 'bn' && clinic.nameBn ? clinic.nameBn : clinic.name;
   const clinicScopedDrafts = photoDrafts.filter((d) => d.clinicId === clinic.clinicId);
@@ -215,16 +212,6 @@ export function ClinicAdminPortal({
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                {onAddPhotoDrafts && (
-                  <button
-                    type="button"
-                    onClick={() => setImportOpen(true)}
-                    className="min-h-[40px] px-4 rounded-lg bg-[var(--clinic-primary,#0B3B66)] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                  >
-                    <Camera className="w-4 h-4" />
-                    <span>Bulk Import (Photo / PDF)</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => signOut(auth)}
@@ -236,42 +223,16 @@ export function ClinicAdminPortal({
               </div>
             </div>
 
-            <div className="p-6 space-y-4">
-              <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 text-xs text-sky-900">
-                Access is strictly isolated to <strong>{clinicName}</strong> ({clinic.clinicId}).
-                Imported doctor drafts remain in Phase 1 session memory only (no Firestore writes).
-              </div>
-
-              {clinicScopedDrafts.length === 0 ? (
-                <p className="text-sm text-slate-600 py-6 text-center">
-                  No imported doctor drafts in this session yet.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {clinicScopedDrafts.map((item, idx) => (
-                    <div
-                      key={item.draftId || `${item.importedAt}-${idx}`}
-                      className="rounded-lg border border-slate-200 p-3.5 flex items-start justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#0F2238] truncate">{item.name}</p>
-                        {item.specialty && (
-                          <p className="text-xs text-slate-600">{item.specialty}</p>
-                        )}
-                      </div>
-                      {onRemovePhotoDraft && (
-                        <button
-                          type="button"
-                          onClick={() => onRemovePhotoDraft(item.draftId || item.importedAt)}
-                          className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded border border-slate-200 text-slate-500 hover:text-red-700"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
+            <div className="p-6">
+              <TenantDoctorsManager
+                clinic={clinic}
+                lang={lang}
+                adminUid={user.uid}
+                adminEmail={user.email}
+                photoDrafts={clinicScopedDrafts}
+                onAddPhotoDrafts={onAddPhotoDrafts}
+                onRemovePhotoDraft={onRemovePhotoDraft}
+              />
             </div>
           </div>
         ) : user && !authorizedForThisClinic ? (
@@ -445,16 +406,6 @@ export function ClinicAdminPortal({
           </div>
         )}
       </main>
-
-      {importOpen && authorizedForThisClinic && onAddPhotoDrafts && (
-        <DoctorPhotoImportModal
-          clinic={clinic}
-          existingDoctors={[]}
-          lang={lang}
-          onClose={() => setImportOpen(false)}
-          onConfirmDrafts={onAddPhotoDrafts}
-        />
-      )}
     </div>
   );
 }

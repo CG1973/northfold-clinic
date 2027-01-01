@@ -417,10 +417,21 @@ export interface MasterBootstrapCheckOutcome {
 
 export function isStaticHostingApiUnavailable(
   contentType: string,
-  httpStatus: number
+  httpStatus: number,
+  bodyText = ''
 ): boolean {
-  const isJson = contentType.toLowerCase().includes('application/json');
+  const ct = contentType.toLowerCase();
+  const isJson = ct.includes('application/json');
   if (isJson) return false;
+  // Netlify static hosting intercepts POST requests to non-form routes with
+  // HTTP 400 text/plain "Bad request, missing form".
+  if (
+    httpStatus === 400 &&
+    ct.includes('text/plain') &&
+    bodyText.toLowerCase().includes('bad request, missing form')
+  ) {
+    return true;
+  }
   // Only SPA rewrite (200 HTML) or missing static route (404/405) indicates no backend API.
   // Never treat 401, 403, 429, or 5xx responses as unavailable.
   return httpStatus === 200 || httpStatus === 404 || httpStatus === 405;
@@ -432,15 +443,16 @@ export function isStaticHostingApiUnavailable(
  * SECURITY INVARIANTS:
  * - HTTP 401 or 403 ALWAYS resolves to `'denied'` (even if body is not JSON).
  * - HTTP 5xx / 429 / malformed JSON resolves to `'error'` (fail-closed).
- * - Only non-JSON 200/404/405 (static hosting SPA rewrite) resolves to `'backend_unavailable'`.
+ * - Only non-JSON 200/404/405 (or Netlify's static POST 400 "Bad request, missing form") resolves to `'backend_unavailable'`.
  */
 export function classifyMasterBootstrapResponse(input: {
   ok: boolean;
   httpStatus: number;
   contentType: string;
   data: unknown;
+  bodyText?: string;
 }): MasterBootstrapCheckOutcome {
-  const { ok, httpStatus, contentType, data } = input;
+  const { ok, httpStatus, contentType, data, bodyText = '' } = input;
 
   if (httpStatus === 401 || httpStatus === 403) {
     const errMsg =
@@ -458,7 +470,7 @@ export function classifyMasterBootstrapResponse(input: {
     };
   }
 
-  if (isStaticHostingApiUnavailable(contentType, httpStatus)) {
+  if (isStaticHostingApiUnavailable(contentType, httpStatus, bodyText)) {
     return {
       status: 'backend_unavailable',
       httpStatus,
@@ -580,11 +592,13 @@ export async function requestMasterBootstrapCheck(
     const contentType = res.headers.get('content-type') || '';
     const isJson = contentType.toLowerCase().includes('application/json');
     const data = isJson ? await res.json().catch(() => null) : null;
+    const bodyText = isJson ? '' : await res.text().catch(() => '');
     return classifyMasterBootstrapResponse({
       ok: res.ok,
       httpStatus: res.status,
       contentType,
       data,
+      bodyText,
     });
   } catch (err) {
     return {
@@ -603,9 +617,11 @@ export async function resolveMasterLoginEmail(userId: string): Promise<string> {
     body: JSON.stringify({ userId: userId.trim() }),
   });
   const contentType = res.headers.get('content-type') || '';
-  if (isStaticHostingApiUnavailable(contentType, res.status) || !contentType.toLowerCase().includes('application/json')) {
+  const isJson = contentType.toLowerCase().includes('application/json');
+  const bodyText = isJson ? '' : await res.text().catch(() => '');
+  if (isStaticHostingApiUnavailable(contentType, res.status, bodyText) || !isJson) {
     throw new Error(
-      'Custom User ID sign-in requires a backend server and is unavailable on static Firebase Hosting. Please sign in with your registered verified email address or Google account.'
+      'Custom User ID sign-in requires a backend server and is unavailable on static hosting. Please sign in with your registered verified email address or Google account.'
     );
   }
   const data = (await res.json().catch(() => ({}))) as { email?: string; error?: string };
@@ -628,9 +644,11 @@ export async function resolveClinicLoginEmail(
     }),
   });
   const contentType = res.headers.get('content-type') || '';
-  if (isStaticHostingApiUnavailable(contentType, res.status) || !contentType.toLowerCase().includes('application/json')) {
+  const isJson = contentType.toLowerCase().includes('application/json');
+  const bodyText = isJson ? '' : await res.text().catch(() => '');
+  if (isStaticHostingApiUnavailable(contentType, res.status, bodyText) || !isJson) {
     throw new Error(
-      'Custom User ID sign-in requires a backend server and is unavailable on static Firebase Hosting. Please sign in with your registered verified email address or Google account.'
+      'Custom User ID sign-in requires a backend server and is unavailable on static hosting. Please sign in with your registered verified email address or Google account.'
     );
   }
   const data = (await res.json().catch(() => ({}))) as { email?: string; error?: string };

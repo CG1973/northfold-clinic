@@ -28,12 +28,15 @@ export function parseRouteFromPathname(
   rawHash = ''
 ): AppRouteState {
   const hashPath =
-    rawHash && /^#\/(?:c|master|admin)(\/|$)/i.test(rawHash)
+    rawHash &&
+    /^#\/(?:c|master|masters|admin|suniti|suniti-admin|suraksha|suraksha-admin|surokkha|surokkha-admin)(\/|$)/i.test(
+      rawHash
+    )
       ? rawHash.slice(1).split('?')[0]
       : '';
   const path = ((hashPath || rawPathname || '/').replace(/\/+$/, '')) || '/';
 
-  if (path === '/master' || /^\/master(\/|$)/i.test(path)) {
+  if (/^\/masters?(\/|$)/i.test(path)) {
     return { view: 'master-placeholder' };
   }
   if (path === '/admin/dashboard') {
@@ -46,6 +49,59 @@ export function parseRouteFromPathname(
   const verifyMatch = path.match(/^\/verify\/([a-fA-F0-9]{16,64})$/);
   if (verifyMatch) {
     return { view: 'verify', token: verifyMatch[1].toLowerCase() };
+  }
+
+  // Short memorable aliases for known clinics (strictly scoped; never cross-leak)
+  const shortAdminDashMatch = path.match(
+    /^\/(suniti|suraksha|surokkha)(?:\/admin|-admin)\/dashboard$/i
+  );
+  if (shortAdminDashMatch) {
+    const rawAlias = shortAdminDashMatch[1].toLowerCase();
+    return {
+      view: 'clinic-admin-dashboard',
+      clinicSlug: rawAlias === 'surokkha' ? 'suraksha' : rawAlias,
+    };
+  }
+
+  const shortAdminMatch = path.match(
+    /^\/(suniti|suraksha|surokkha)(?:\/admin|-admin)$/i
+  );
+  if (shortAdminMatch) {
+    const rawAlias = shortAdminMatch[1].toLowerCase();
+    return {
+      view: 'clinic-admin-login',
+      clinicSlug: rawAlias === 'surokkha' ? 'suraksha' : rawAlias,
+    };
+  }
+
+  const shortDoctorMatch = path.match(
+    /^\/(suniti|suraksha|surokkha)\/doctor\/([^/]+)$/i
+  );
+  if (shortDoctorMatch) {
+    const rawAlias = shortDoctorMatch[1].toLowerCase();
+    return {
+      view: 'doctor',
+      clinicSlug: rawAlias === 'surokkha' ? 'suraksha' : rawAlias,
+      doctorId: safeDecodeSegment(shortDoctorMatch[2]),
+    };
+  }
+
+  const shortRootMatch = path.match(/^\/(suniti|suraksha|surokkha)$/i);
+  if (shortRootMatch) {
+    const rawAlias = shortRootMatch[1].toLowerCase();
+    return {
+      view: 'patient',
+      clinicSlug: rawAlias === 'surokkha' ? 'suraksha' : rawAlias,
+    };
+  }
+
+  const shortAnyOtherMatch = path.match(/^\/(suniti|suraksha|surokkha)\/.+$/i);
+  if (shortAnyOtherMatch) {
+    const rawAlias = shortAnyOtherMatch[1].toLowerCase();
+    return {
+      view: 'invalid-tenant',
+      clinicSlug: rawAlias === 'surokkha' ? 'suraksha' : rawAlias,
+    };
   }
 
   // Strictly isolate all `/c` routes before checking legacy routes
