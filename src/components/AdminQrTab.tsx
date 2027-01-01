@@ -42,6 +42,7 @@ interface HostingProbeState {
 }
 
 const DEFAULT_FIREBASE_HOSTING_URL = 'https://stunning-mantis-r3zd3.web.app';
+const DEFAULT_LIVE_BOOKING_URL = 'https://northfold-clinic.vercel.app';
 
 function isTemporaryPreviewHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
@@ -97,9 +98,23 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
   const savedClass = classifyBookingUrl(savedRawUrl);
   const savedIsTemporaryPreview = savedClass.category === 'preview';
 
-  const [bookingUrl, setBookingUrl] = useState(
-    savedRawUrl && !savedIsTemporaryPreview ? savedClass.origin : DEFAULT_FIREBASE_HOSTING_URL
-  );
+  const currentWindowOrigin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+  const currentWindowClass = classifyBookingUrl(currentWindowOrigin);
+  const currentLiveOrigin =
+    currentWindowClass.category === 'firebase-hosting' ||
+    currentWindowClass.category === 'custom-https'
+      ? currentWindowClass.origin
+      : '';
+
+  const initialBookingUrl =
+    savedRawUrl &&
+    !savedIsTemporaryPreview &&
+    savedClass.origin !== DEFAULT_FIREBASE_HOSTING_URL
+      ? savedClass.origin
+      : currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL;
+
+  const [bookingUrl, setBookingUrl] = useState(initialBookingUrl);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -191,8 +206,8 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
     if (!canGenerateQr || !patientPortalQrUrl) {
       setSaveError(
         lang === 'bn'
-          ? 'স্থায়ী QR কোড সংরক্ষণ করার আগে একটি লাইভ Firebase Hosting https:// URL (যেমন https://...web.app) প্রয়োজন।'
-          : 'A live Firebase Hosting https:// URL (such as https://...web.app) is required before saving the permanent QR URL.'
+          ? 'স্থায়ী QR কোড সংরক্ষণ করার আগে একটি লাইভ https:// URL (যেমন https://northfold-clinic.vercel.app) প্রয়োজন।'
+          : 'A live https:// URL (such as https://northfold-clinic.vercel.app) is required before saving the permanent QR URL.'
       );
       return;
     }
@@ -264,22 +279,22 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
         )}
 
         <div>
-          <div className="flex items-center justify-between gap-2 mb-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
             <label htmlFor="qr-booking-url" className="block text-xs font-semibold text-slate-700">
               {lang === 'bn'
-                ? 'Firebase Hosting প্রোডাকশন URL'
-                : 'Firebase Hosting Production URL'}
+                ? 'লাইভ বুকিং ওয়েবসাইট URL (Vercel / Custom / Firebase)'
+                : 'Live Booking Website URL (Vercel / Custom / Firebase)'}
             </label>
-            {bookingUrl.trim() !== DEFAULT_FIREBASE_HOSTING_URL && (
+            {bookingUrl.trim() !== (currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL) && (
               <button
                 type="button"
                 onClick={() => {
-                  setBookingUrl(DEFAULT_FIREBASE_HOSTING_URL);
+                  setBookingUrl(currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL);
                   setSaveError(null);
                 }}
                 className="text-[11px] font-semibold text-[#0B3B66] hover:underline"
               >
-                {lang === 'bn' ? 'প্রজেক্ট Hosting URL বসান' : 'Use project Hosting URL'}
+                {lang === 'bn' ? 'লাইভ সাইট URL বসান' : 'Use Live Site URL'}
               </button>
             )}
           </div>
@@ -292,7 +307,7 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
                 setBookingUrl(e.target.value);
                 setSaveError(null);
               }}
-              placeholder={DEFAULT_FIREBASE_HOSTING_URL}
+              placeholder={DEFAULT_LIVE_BOOKING_URL}
               className="flex-1 min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0B3B66]"
             />
             <button
@@ -401,22 +416,36 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
           )}
 
           {hostingCheckUnknown && (
-            <div className="mt-2.5 p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                <span>
-                  {lang === 'bn'
-                    ? 'এই পরিবেশে স্বয়ংক্রিয় Hosting যাচাই API চালু নেই। ডিপ্লয় সম্পন্ন হলে সরাসরি আসল সাইট খুলে অথবা ফোনের ক্যামেরায় স্ক্যান করে QR কোডটি যাচাই করুন।'
-                    : 'Automatic hosting probe is unavailable in this environment. Open the Admin Portal on the deployed URL or test-scan the QR code on a phone after deploying.'}
-                </span>
+            <div className="mt-2.5 p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                  <span>
+                    {lang === 'bn'
+                      ? `এই পরিবেশে স্বয়ংক্রিয় Firebase Hosting যাচাই API চালু নেই। আপনার সাইটটি যদি Vercel-এ (${DEFAULT_LIVE_BOOKING_URL}) লাইভ থাকে, নিচের বাটনে ক্লিক করলেই সাথে সাথে QR কোড চালু হয়ে যাবে।`
+                      : `Automatic Firebase Hosting probe is unavailable in this environment. If your site is live on Vercel (${DEFAULT_LIVE_BOOKING_URL}), click below to generate your QR code immediately.`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => checkHostingStatus(patientPortalQrUrl)}
+                  className="shrink-0 min-h-[32px] px-2.5 rounded border border-amber-400 bg-white text-[11px] font-semibold text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>{lang === 'bn' ? 'আবার যাচাই' : 'Re-check'}</span>
+                </button>
               </div>
               <button
                 type="button"
-                onClick={() => checkHostingStatus(patientPortalQrUrl)}
-                className="shrink-0 min-h-[32px] px-2.5 rounded border border-amber-400 bg-white text-[11px] font-semibold text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1"
+                onClick={() => {
+                  setBookingUrl(currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL);
+                  setSaveError(null);
+                }}
+                className="self-start min-h-[34px] px-3 rounded-lg bg-[#0B3B66] text-white text-xs font-semibold hover:bg-[#0E4D85]"
               >
-                <RefreshCw className="w-3 h-3" />
-                <span>{lang === 'bn' ? 'আবার যাচাই' : 'Re-check'}</span>
+                {lang === 'bn'
+                  ? `লাইভ সাইট (${currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL}) দিয়ে QR চালু করুন`
+                  : `Use Live Site (${currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL})`}
               </button>
             </div>
           )}
@@ -569,7 +598,7 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
             </p>
           </div>
           <p className="text-[11px] font-mono text-slate-500 break-all max-w-xs">
-            {canGenerateQr ? patientPortalQrUrl : DEFAULT_FIREBASE_HOSTING_URL}
+            {canGenerateQr ? patientPortalQrUrl : currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL}
           </p>
         </div>
       </div>
