@@ -120,6 +120,10 @@ function AppInner({ route, navigate }: AppInnerProps) {
     tenantMatchesRoute &&
     isLegacySurakshaClinic(tenant.clinic);
 
+  const isLegacyClinicAdminRoute =
+    (route.view === 'clinic-admin-login' || route.view === 'clinic-admin-dashboard') &&
+    isLegacyTenantReady;
+
   const isLegacyRoute =
     route.view === 'admin-login' ||
     route.view === 'admin-dashboard' ||
@@ -172,8 +176,10 @@ function AppInner({ route, navigate }: AppInnerProps) {
       navigate({ view: 'admin-login' }, true);
     } else if (route.view === 'admin-login' && user && isAuthorizedAdmin) {
       navigate({ view: 'admin-dashboard' }, true);
+    } else if (isLegacyClinicAdminRoute && user && isAuthorizedAdmin) {
+      navigate({ view: 'admin-dashboard' }, true);
     }
-  }, [authReady, adminCheckLoading, route.view, user, isAuthorizedAdmin, navigate]);
+  }, [authReady, adminCheckLoading, route.view, isLegacyClinicAdminRoute, user, isAuthorizedAdmin, navigate]);
 
   const loadPublicClinicData = useCallback(async () => {
     if (!isLegacyRoute) return;
@@ -265,7 +271,9 @@ function AppInner({ route, navigate }: AppInnerProps) {
         onToggleLang={toggleLang}
         onBack={() => navigate({ view: 'patient', clinicSlug: null })}
         onOpenClinicAdmin={(slug) =>
-          navigate({ view: 'clinic-admin-login', clinicSlug: slug })
+          normalizeClinicSlug(slug) === 'suraksha'
+            ? navigate({ view: 'admin-login' })
+            : navigate({ view: 'clinic-admin-login', clinicSlug: slug })
         }
       />
     );
@@ -298,7 +306,11 @@ function AppInner({ route, navigate }: AppInnerProps) {
     );
   }
 
-  if (route.view === 'admin-login' || route.view === 'admin-dashboard') {
+  if (
+    route.view === 'admin-login' ||
+    route.view === 'admin-dashboard' ||
+    isLegacyClinicAdminRoute
+  ) {
     if (!authReady || adminCheckLoading) {
       return (
         <div className="min-h-screen bg-[#EEF2F6] flex items-center justify-center text-sm text-[#072947] font-medium">
