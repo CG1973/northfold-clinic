@@ -325,11 +325,28 @@ export async function resolveFirebaseSessionRole(
     if (masterSnap.exists()) {
       const data = masterSnap.data() as Partial<MasterAdmin>;
       if (data.role === 'master_admin' && data.status === 'active') {
+        let assignedClinicIds: string[] = [];
+        let isOwner = false;
+        try {
+          const clinicAdminSnap = await getDoc(doc(db, 'clinic_admins', user.uid));
+          if (clinicAdminSnap.exists()) {
+            const cData = clinicAdminSnap.data() as Partial<ClinicAdmin>;
+            if (cData.role === 'clinic_admin' && cData.status === 'active' && Array.isArray(cData.assignedClinicIds)) {
+              assignedClinicIds = cData.assignedClinicIds.filter(
+                (id): id is string => typeof id === 'string' && id.length > 0
+              );
+              isOwner = cData.isOwner === true;
+            }
+          }
+        } catch {
+          // Non-fatal: user remains a verified master_admin without clinic_admin assignment.
+        }
         return {
           ...base,
           role: 'master_admin',
           username: typeof data.username === 'string' ? data.username : undefined,
-          assignedClinicIds: [],
+          assignedClinicIds,
+          isOwner,
           verifiedByBackend: true,
           status: 'active',
         };

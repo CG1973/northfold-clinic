@@ -840,6 +840,23 @@ export function MasterClinicManager({ actor, lang, onOpenClinicAdmin }: Props) {
             </button>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] text-sky-950">
+            <span className="truncate">
+              Want to manage <strong>{panel.clinic.name}</strong> with your current Master Admin login?
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setAssignUid(actor.uid);
+                if (actor.email) setAssignEmail(actor.email);
+                if (!assignDisplayName.trim()) setAssignDisplayName('Master Admin');
+              }}
+              className="min-h-[30px] px-2.5 rounded-md border border-sky-400 bg-white text-[11px] font-semibold text-sky-950 hover:bg-sky-100 shrink-0"
+            >
+              Use my account ({actor.email || 'UID'})
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Owner Firebase Auth UID *</label>
