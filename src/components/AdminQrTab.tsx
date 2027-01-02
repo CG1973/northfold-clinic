@@ -13,12 +13,15 @@ import {
   Save,
 } from 'lucide-react';
 import { writeAuditLog } from '../lib/bookingService';
+import { isLegacySurakshaClinic } from '../lib/clinicConfig';
+import { resolveClinicCollectionPaths } from '../lib/clinicCollectionPaths';
 import { CLINIC_INFO } from '../lib/clinicData';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { downloadQrPosterPdf } from '../lib/pdfService';
-import type { ClinicSettings, Language } from '../types';
+import type { Clinic, ClinicSettings, Language } from '../types';
 
 interface Props {
+  clinic?: Clinic;
   settings: ClinicSettings | null;
   lang: Language;
   adminUid: string;
@@ -60,40 +63,73 @@ function isTemporaryPreviewHost(hostname: string): boolean {
   );
 }
 
-function classifyBookingUrl(raw: string): { category: UrlCategory; origin: string } {
+function classifyBookingUrl(raw: string): { category: UrlCategory; origin: string; url: string } {
   const trimmed = raw.trim();
-  if (!trimmed) return { category: 'empty', origin: '' };
+  if (!trimmed) return { category: 'empty', origin: '', url: '' };
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { category: 'invalid', origin: '' };
+    return { category: 'invalid', origin: '', url: '' };
   }
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return { category: 'invalid', origin: '' };
+    return { category: 'invalid', origin: '', url: '' };
   }
 
   const hostname = parsed.hostname.toLowerCase();
   if (isTemporaryPreviewHost(hostname)) {
-    return { category: 'preview', origin: '' };
+    return { category: 'preview', origin: '', url: '' };
   }
 
   if (parsed.protocol !== 'https:') {
-    return { category: 'insecure', origin: '' };
+    return { category: 'insecure', origin: '', url: '' };
   }
 
   const isFirebaseHosting =
     /^[a-z0-9-]+\.web\.app$/.test(hostname) || /^[a-z0-9-]+\.firebaseapp\.com$/.test(hostname);
 
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const canonicalUrl = cleanPath && cleanPath !== '/' ? `${parsed.origin}${cleanPath}` : parsed.origin;
+
   return {
     category: isFirebaseHosting ? 'firebase-hosting' : 'custom-https',
     origin: parsed.origin,
+    url: canonicalUrl,
   };
 }
 
-export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: Props) {
+export function AdminQrTab({ clinic, settings, lang, adminUid, adminEmail, onRefresh }: Props) {
+  const isLegacy = !clinic || isLegacySurakshaClinic(clinic);
+  const paths = resolveClinicCollectionPaths(clinic);
+
+  const displayInfo = isLegacy
+    ? {
+        name: CLINIC_INFO.clinicName,
+        nameBn: CLINIC_INFO.clinicNameBn,
+        address: CLINIC_INFO.address,
+        addressBn: CLINIC_INFO.addressBn,
+        phone: CLINIC_INFO.appointmentPhone,
+        medicinePhone: CLINIC_INFO.medicinePhone,
+        hours: CLINIC_INFO.hours,
+        weeklyHoliday: CLINIC_INFO.weeklyHoliday,
+        filePrefix: 'Surokkha',
+        defaultPathSuffix: '',
+      }
+    : {
+        name: clinic.name,
+        nameBn: clinic.nameBn || clinic.name,
+        address: clinic.address || '',
+        addressBn: clinic.addressBn || clinic.address || '',
+        phone: clinic.phone || '',
+        medicinePhone: clinic.medicinePhone || '',
+        hours: clinic.openingHours || '',
+        weeklyHoliday: 'Sunday',
+        filePrefix: clinic.name.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '') || clinic.slug,
+        defaultPathSuffix: `/${clinic.slug}`,
+      };
+
   const savedRawUrl = settings?.publicBookingUrl?.trim() || '';
   const savedClass = classifyBookingUrl(savedRawUrl);
   const savedIsTemporaryPreview = savedClass.category === 'preview';
@@ -107,12 +143,14 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
       ? currentWindowClass.origin
       : '';
 
+  const defaultBookingUrl = `${currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL}${displayInfo.defaultPathSuffix}`;
+
   const initialBookingUrl =
     savedRawUrl &&
     !savedIsTemporaryPreview &&
     savedClass.origin !== DEFAULT_FIREBASE_HOSTING_URL
-      ? savedClass.origin
-      : currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL;
+      ? savedClass.url
+      : defaultBookingUrl;
 
   const [bookingUrl, setBookingUrl] = useState(initialBookingUrl);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -127,7 +165,7 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
     status: null,
   });
 
-  const { category, origin: patientPortalQrUrl } = classifyBookingUrl(bookingUrl);
+  const { category, origin: patientPortalOrigin, url: patientPortalQrUrl } = classifyBookingUrl(bookingUrl);
   const isFirebaseHosting = category === 'firebase-hosting';
   const isProductionCandidate = category === 'firebase-hosting' || category === 'custom-https';
 
@@ -157,20 +195,18 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
   }, []);
 
   useEffect(() => {
-    if (isFirebaseHosting && patientPortalQrUrl) {
-      checkHostingStatus(patientPortalQrUrl);
+    if (isFirebaseHosting && patientPortalOrigin) {
+      checkHostingStatus(patientPortalOrigin);
     } else {
       setProbe({ url: '', checking: false, live: null, status: null });
     }
-  }, [isFirebaseHosting, patientPortalQrUrl, checkHostingStatus]);
+  }, [isFirebaseHosting, patientPortalOrigin, checkHostingStatus]);
 
-  const probeMatchesCurrent = probe.url === patientPortalQrUrl;
+  const probeMatchesCurrent = probe.url === patientPortalOrigin;
   const hostingNotDeployed = isFirebaseHosting && probeMatchesCurrent && !probe.checking && probe.live === false;
   const hostingVerifiedLive = isFirebaseHosting && probeMatchesCurrent && !probe.checking && probe.live === true;
   const hostingCheckUnknown = isFirebaseHosting && probeMatchesCurrent && !probe.checking && probe.live === null;
 
-  // Never generate a final Clinic QR code for temporary preview URLs, localhost,
-  // insecure http URLs, or Firebase Hosting sites confirmed not deployed yet (e.g. 404).
   const canGenerateQr =
     (category === 'custom-https' && Boolean(patientPortalQrUrl)) ||
     (isFirebaseHosting && hostingVerifiedLive);
@@ -206,27 +242,59 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
     if (!canGenerateQr || !patientPortalQrUrl) {
       setSaveError(
         lang === 'bn'
-          ? 'স্থায়ী QR কোড সংরক্ষণ করার আগে একটি লাইভ https:// URL (যেমন https://northfold-clinic.vercel.app) প্রয়োজন।'
-          : 'A live https:// URL (such as https://northfold-clinic.vercel.app) is required before saving the permanent QR URL.'
+          ? `স্থায়ী QR কোড সংরক্ষণ করার আগে একটি লাইভ https:// URL (যেমন ${defaultBookingUrl}) প্রয়োজন।`
+          : `A live https:// URL (such as ${defaultBookingUrl}) is required before saving the permanent QR URL.`
       );
       return;
     }
     setSaving(true);
     try {
-      await setDoc(doc(db, 'clinic_settings', 'main'), {
-        ...CLINIC_INFO,
-        ...(settings || {}),
-        publicBookingUrl: patientPortalQrUrl,
-        initialized: true,
-        updatedAt: serverTimestamp(),
-      });
+      if (isLegacy) {
+        await setDoc(doc(db, paths.settings, paths.settingsDocId), {
+          ...CLINIC_INFO,
+          ...(settings || {}),
+          publicBookingUrl: patientPortalQrUrl,
+          initialized: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const safeName = (settings?.clinicName || displayInfo.name || 'Clinic').slice(0, 160);
+        const safeNameBn = (settings?.clinicNameBn || displayInfo.nameBn || safeName).slice(0, 180);
+        const safeAddr = (settings?.address || displayInfo.address || 'Clinic Address').padEnd(4, ' ').slice(0, 240);
+        const safeAddrBn = (settings?.addressBn || displayInfo.addressBn || safeAddr).padEnd(4, ' ').slice(0, 280);
+        const rawApptPhone = (settings?.appointmentPhone || displayInfo.phone || '00000000').trim();
+        const safeApptPhone = rawApptPhone.length >= 8 ? rawApptPhone.slice(0, 20) : '00000000';
+        const rawMedPhone = (settings?.medicinePhone || displayInfo.medicinePhone || safeApptPhone).trim();
+        const safeMedPhone = rawMedPhone.length >= 8 ? rawMedPhone.slice(0, 20) : safeApptPhone;
+        const rawHours = (settings?.hours || displayInfo.hours || 'Open Daily').trim();
+        const safeHours = rawHours.length >= 4 ? rawHours.slice(0, 80) : 'Open Daily';
+        const rawHoliday = (settings?.weeklyHoliday || displayInfo.weeklyHoliday || 'Sunday').trim();
+        const safeHoliday = rawHoliday.length >= 3 ? rawHoliday.slice(0, 40) : 'Sunday';
+
+        await setDoc(doc(db, paths.settings, paths.settingsDocId), {
+          clinicId: paths.clinicId,
+          clinicName: safeName,
+          clinicNameBn: safeNameBn,
+          address: safeAddr,
+          addressBn: safeAddrBn,
+          appointmentPhone: safeApptPhone,
+          medicinePhone: safeMedPhone,
+          hours: safeHours,
+          weeklyHoliday: safeHoliday,
+          publicBookingUrl: patientPortalQrUrl,
+          initialized: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       await writeAuditLog(
         adminUid,
         adminEmail,
         'UPDATE_QR_URL',
         'clinic_settings',
-        'main',
-        `Updated permanent clinic QR booking URL to ${patientPortalQrUrl}.`
+        paths.settingsDocId,
+        `Updated permanent clinic QR booking URL to ${patientPortalQrUrl}.`,
+        clinic
       );
       setBookingUrl(patientPortalQrUrl);
       await onRefresh();
@@ -234,7 +302,7 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
       setTimeout(() => setSavedNotice(false), 2000);
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.WRITE, 'clinic_settings/main');
+        handleFirestoreError(err, OperationType.WRITE, `${paths.settings}/${paths.settingsDocId}`);
       } catch (f) {
         setSaveError(f instanceof Error ? f.message : 'Failed to save QR URL.');
       }
@@ -247,7 +315,7 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
     if (!qrDataUrl || !canGenerateQr) return;
     const a = document.createElement('a');
     a.href = qrDataUrl;
-    a.download = 'Surokkha-Clinic-QR.png';
+    a.download = `${displayInfo.filePrefix}-Clinic-QR.png`;
     a.click();
   }
 
@@ -257,13 +325,13 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
         <div>
           <h2 className="text-lg font-bold text-[#0F2238]">
             {lang === 'bn'
-              ? 'একমাত্র স্থায়ী ক্লিনিক QR কোড'
-              : 'Single Permanent Clinic QR Code'}
+              ? `${displayInfo.nameBn} — স্থায়ী QR কোড`
+              : `${displayInfo.name} — Permanent QR Code`}
           </h2>
           <p className="text-sm text-slate-600 leading-relaxed mt-1">
             {lang === 'bn'
-              ? 'সারা ক্লিনিকের জন্য শুধুমাত্র এই একটি পাবলিক QR কোড ব্যবহার করুন। রোগীরা স্ক্যান করলে সরাসরি ৯ জন ডাক্তারের তালিকা খুলবে। আলাদা রোগী বা বুকিংয়ের জন্য কোনো QR তৈরি করা হয় না।'
-              : 'Use only this single permanent public QR code for the entire clinic. Scanning opens the homepage with all 9 doctors directly—no patient login, no app install, and no separate per-patient QR codes.'}
+              ? 'রোগীরা এই QR কোড স্ক্যান করলে সরাসরি এই ক্লিনিকের ডাক্তারদের তালিকা খুলবে, নাম ও মোবাইল নম্বর দিয়ে সাথে সাথে সিরিয়াল নম্বর পাবে।'
+              : 'Patients scan this permanent QR code to open this clinic’s doctor directory directly, enter their name & phone, and get an instant serial number.'}
           </p>
         </div>
 
@@ -272,8 +340,8 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
             <span>
               {lang === 'bn'
-                ? `পূর্বে সংরক্ষিত URL (${savedRawUrl}) একটি অস্থায়ী প্রিভিউ লিঙ্ক। এটি স্থায়ী ক্লিনিক QR কোডে ব্যবহার করা যাবে না। অনুগ্রহ করে আসল Firebase Hosting প্রোডাকশন URL সেভ করুন।`
-                : `The previously saved URL (${savedRawUrl}) is a temporary preview link and cannot be used for the permanent clinic QR code. Deploy to Firebase Hosting and save the live production URL.`}
+                ? `পূর্বে সংরক্ষিত URL (${savedRawUrl}) একটি অস্থায়ী প্রিভিউ লিঙ্ক। অনুগ্রহ করে আসল লাইভ URL (${defaultBookingUrl}) সেভ করুন।`
+                : `The previously saved URL (${savedRawUrl}) is a temporary preview link. Please save the live URL (${defaultBookingUrl}).`}
             </span>
           </div>
         )}
@@ -285,11 +353,11 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
                 ? 'লাইভ বুকিং ওয়েবসাইট URL (Vercel / Custom / Firebase)'
                 : 'Live Booking Website URL (Vercel / Custom / Firebase)'}
             </label>
-            {bookingUrl.trim() !== (currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL) && (
+            {bookingUrl.trim() !== defaultBookingUrl && (
               <button
                 type="button"
                 onClick={() => {
-                  setBookingUrl(currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL);
+                  setBookingUrl(defaultBookingUrl);
                   setSaveError(null);
                 }}
                 className="text-[11px] font-semibold text-[#0B3B66] hover:underline"
@@ -307,7 +375,7 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
                 setBookingUrl(e.target.value);
                 setSaveError(null);
               }}
-              placeholder={DEFAULT_LIVE_BOOKING_URL}
+              placeholder={defaultBookingUrl}
               className="flex-1 min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0B3B66]"
             />
             <button
@@ -336,7 +404,6 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
             </div>
           )}
 
-          {/* Validation & Live Deployment Feedback */}
           {category === 'preview' && (
             <div className="mt-2.5 p-3 rounded-lg bg-red-50 border border-red-200 text-red-900 text-xs flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -348,8 +415,8 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
                 </p>
                 <p>
                   {lang === 'bn'
-                    ? `Google AI Studio প্রিভিউ লিঙ্ক (*.run.app) বা localhost স্থায়ী QR কোডের জন্য ব্যবহার করা যাবে না। অনুগ্রহ করে আসল Firebase Hosting URL (${DEFAULT_FIREBASE_HOSTING_URL}) ডিপ্লয় করে ব্যবহার করুন।`
-                    : `Temporary Google AI Studio preview links (*.run.app) and localhost cannot be used for the permanent clinic QR code. Deploy to Firebase Hosting (${DEFAULT_FIREBASE_HOSTING_URL}) first.`}
+                    ? `অস্থায়ী প্রিভিউ লিঙ্ক স্থায়ী QR কোডের জন্য ব্যবহার করা যাবে না। লাইভ URL (${defaultBookingUrl}) ব্যবহার করুন।`
+                    : `Temporary preview links and localhost cannot be used for permanent QR codes. Use ${defaultBookingUrl}.`}
                 </p>
               </div>
             </div>
@@ -382,36 +449,33 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                  <div className="space-y-1">
-                    <p className="font-bold">
-                      {lang === 'bn'
-                        ? 'চূড়ান্ত QR কোডের আগে Firebase Hosting ডিপ্লয় করা প্রয়োজন'
-                        : 'Firebase Hosting Deployment Required'}
-                    </p>
-                    <p className="leading-relaxed">
-                      {lang === 'bn'
-                        ? `${patientPortalQrUrl} এখনো লাইভ নয় (HTTP ${probe.status ?? '404'})। ভুয়া বা অকার্যকর QR কোড এড়াতে এখন চূড়ান্ত QR কোড তৈরি বন্ধ রাখা হয়েছে।`
-                        : `${patientPortalQrUrl} is not deployed yet (HTTP ${probe.status ?? '404'}). Final QR generation is paused so patients never scan a broken link.`}
-                    </p>
-                  </div>
+                  <p className="leading-relaxed">
+                    {lang === 'bn'
+                      ? `${patientPortalOrigin} এখনো লাইভ নয়। নিচে ক্লিক করে লাইভ Vercel URL ব্যবহার করুন।`
+                      : `${patientPortalOrigin} is not deployed yet. Click below to use your live Vercel URL.`}
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => checkHostingStatus(patientPortalQrUrl)}
+                  onClick={() => checkHostingStatus(patientPortalOrigin)}
                   className="shrink-0 min-h-[32px] px-2.5 rounded border border-amber-400 bg-white text-[11px] font-semibold text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>{lang === 'bn' ? 'আবার যাচাই' : 'Re-check'}</span>
                 </button>
               </div>
-              <div className="rounded bg-white border border-amber-200 px-3 py-2 font-mono text-[11px] text-[#0F2238]">
-                npm run build &amp;&amp; firebase deploy --only hosting
-              </div>
-              <p className="text-[11px] text-amber-900">
+              <button
+                type="button"
+                onClick={() => {
+                  setBookingUrl(defaultBookingUrl);
+                  setSaveError(null);
+                }}
+                className="min-h-[34px] px-3 rounded-lg bg-[#0B3B66] text-white text-xs font-semibold hover:bg-[#0E4D85]"
+              >
                 {lang === 'bn'
-                  ? 'ডিপ্লয় সম্পন্ন হলে উপরের "আবার যাচাই" বাটনে ক্লিক করুন — সাথে সাথেই স্থায়ী QR কোড, PNG ডাউনলোড ও প্রিন্ট চালু হয়ে যাবে।'
-                  : 'After deploying, click Re-check above to automatically unlock the final Clinic QR Code, PNG download, and Print options.'}
-              </p>
+                  ? `লাইভ সাইট (${defaultBookingUrl}) দিয়ে QR চালু করুন`
+                  : `Use Live Site (${defaultBookingUrl})`}
+              </button>
             </div>
           )}
 
@@ -422,13 +486,13 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
                   <span>
                     {lang === 'bn'
-                      ? `এই পরিবেশে স্বয়ংক্রিয় Firebase Hosting যাচাই API চালু নেই। আপনার সাইটটি যদি Vercel-এ (${DEFAULT_LIVE_BOOKING_URL}) লাইভ থাকে, নিচের বাটনে ক্লিক করলেই সাথে সাথে QR কোড চালু হয়ে যাবে।`
-                      : `Automatic Firebase Hosting probe is unavailable in this environment. If your site is live on Vercel (${DEFAULT_LIVE_BOOKING_URL}), click below to generate your QR code immediately.`}
+                      ? `এই পরিবেশে স্বয়ংক্রিয় Firebase Hosting যাচাই API চালু নেই। আপনার সাইটটি যদি Vercel-এ (${defaultBookingUrl}) লাইভ থাকে, নিচের বাটনে ক্লিক করলেই সাথে সাথে QR কোড চালু হয়ে যাবে।`
+                      : `Automatic Firebase Hosting probe is unavailable in this environment. If your site is live on Vercel (${defaultBookingUrl}), click below to generate your QR code immediately.`}
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => checkHostingStatus(patientPortalQrUrl)}
+                  onClick={() => checkHostingStatus(patientPortalOrigin)}
                   className="shrink-0 min-h-[32px] px-2.5 rounded border border-amber-400 bg-white text-[11px] font-semibold text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1"
                 >
                   <RefreshCw className="w-3 h-3" />
@@ -438,14 +502,14 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
               <button
                 type="button"
                 onClick={() => {
-                  setBookingUrl(currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL);
+                  setBookingUrl(defaultBookingUrl);
                   setSaveError(null);
                 }}
                 className="self-start min-h-[34px] px-3 rounded-lg bg-[#0B3B66] text-white text-xs font-semibold hover:bg-[#0E4D85]"
               >
                 {lang === 'bn'
-                  ? `লাইভ সাইট (${currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL}) দিয়ে QR চালু করুন`
-                  : `Use Live Site (${currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL})`}
+                  ? `লাইভ সাইট (${defaultBookingUrl}) দিয়ে QR চালু করুন`
+                  : `Use Live Site (${defaultBookingUrl})`}
               </button>
             </div>
           )}
@@ -455,8 +519,8 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
               <CheckCircle2 className="w-4 h-4 shrink-0 text-[#15803D]" />
               <span>
                 {lang === 'bn'
-                  ? `Firebase Hosting লাইভ রয়েছে (${patientPortalQrUrl})। আপনার স্থায়ী ক্লিনিক QR কোড প্রিন্ট ও ব্যবহারের জন্য প্রস্তুত।`
-                  : `Firebase Hosting is live at ${patientPortalQrUrl}. Your permanent Clinic QR Code is ready to download and print.`}
+                  ? `লাইভ সাইট নিশ্চিত হয়েছে (${patientPortalQrUrl})। আপনার স্থায়ী QR কোড প্রিন্ট ও ব্যবহারের জন্য প্রস্তুত।`
+                  : `Live site verified at ${patientPortalQrUrl}. Your permanent QR Code is ready to download and print.`}
               </span>
             </div>
           )}
@@ -466,8 +530,8 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 {lang === 'bn'
-                  ? 'কাস্টম HTTPS ডোমেইন গ্রহণ করা হয়েছে। প্রিন্ট করার আগে ফোনের ক্যামেরায় স্ক্যান করে নিশ্চিত হন যে সাইটটি সরাসরি খুলছে।'
-                  : 'Custom HTTPS domain accepted. Test-scan the QR code on a phone before printing final posters.'}
+                  ? 'লাইভ HTTPS লিঙ্ক প্রস্তুত। প্রিন্ট করার আগে ফোনের ক্যামেরায় স্ক্যান করে নিশ্চিত হন যে সাইটটি সরাসরি খুলছে।'
+                  : 'Live HTTPS URL ready. Test-scan the QR code on a phone before printing final posters.'}
               </span>
             </div>
           )}
@@ -503,7 +567,7 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
           <button
             type="button"
             disabled={!qrDataUrl || !canGenerateQr}
-            onClick={() => downloadQrPosterPdf(patientPortalQrUrl, qrDataUrl)}
+            onClick={() => downloadQrPosterPdf(patientPortalQrUrl, qrDataUrl, clinic)}
             className="min-h-[44px] px-4 rounded-lg bg-[#15803D] text-white text-sm font-semibold hover:bg-[#166534] inline-flex items-center gap-2 disabled:opacity-50"
           >
             <Download className="w-4 h-4" />
@@ -524,8 +588,10 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
       {/* Printable Clinic Poster Preview */}
       <div className="print-sheet bg-white border-2 border-[#0B3B66] rounded-xl overflow-hidden flex flex-col items-center text-center">
         <div className="w-full bg-[#0B3B66] text-white px-6 py-5">
-          <h3 className="text-xl font-bold leading-snug">{CLINIC_INFO.clinicName}</h3>
-          <p className="text-xs text-[#DCEBF8] mt-1">{CLINIC_INFO.clinicNameBn}</p>
+          <h3 className="text-xl font-bold leading-snug">{displayInfo.name}</h3>
+          {displayInfo.nameBn && displayInfo.nameBn !== displayInfo.name && (
+            <p className="text-xs text-[#DCEBF8] mt-1">{displayInfo.nameBn}</p>
+          )}
         </div>
         <div className="p-6 sm:p-8 flex flex-col items-center space-y-4">
           <p className="text-base sm:text-lg font-bold text-[#0B3B66]">
@@ -539,7 +605,7 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
             {canGenerateQr && qrDataUrl ? (
               <img
                 src={qrDataUrl}
-                alt="Surokkha Clinic Permanent Booking QR Code"
+                alt={`${displayInfo.name} Permanent Booking QR Code`}
                 className="w-56 h-56 object-contain"
               />
             ) : (
@@ -555,30 +621,12 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
                   <>
                     <AlertCircle className="w-7 h-7 text-amber-600" />
                     <span className="text-xs font-bold text-[#0F2238]">
-                      {category === 'preview'
-                        ? lang === 'bn'
-                          ? 'প্রিভিউ URL গ্রহণযোগ্য নয়'
-                          : 'Preview URL Not Allowed'
-                        : category === 'insecure'
-                        ? lang === 'bn'
-                          ? 'HTTPS URL প্রয়োজন'
-                          : 'HTTPS URL Required'
-                        : category === 'empty' || category === 'invalid'
-                        ? lang === 'bn'
-                          ? 'সঠিক Hosting URL দিন'
-                          : 'Enter Valid Hosting URL'
-                        : lang === 'bn'
-                        ? 'Firebase Hosting ডিপ্লয়মেন্ট প্রয়োজন'
-                        : 'Hosting Deployment Required'}
+                      {lang === 'bn' ? 'লাইভ HTTPS URL দিন' : 'Enter Live HTTPS URL'}
                     </span>
                     <span className="text-[11px] text-slate-600 leading-relaxed">
-                      {category === 'preview'
-                        ? lang === 'bn'
-                          ? 'অস্থায়ী Google AI Studio প্রিভিউ লিঙ্ক দিয়ে স্থায়ী QR তৈরি করা যাবে না।'
-                          : 'Permanent QR codes cannot use temporary preview links.'
-                        : lang === 'bn'
-                        ? 'লাইভ Firebase Hosting URL নিশ্চিত না হওয়া পর্যন্ত চূড়ান্ত QR কোড দেখানো হবে না।'
-                        : 'Final QR code will appear once the live Firebase Hosting URL is deployed.'}
+                      {lang === 'bn'
+                        ? `লাইভ URL নিশ্চিত হলে এখানে QR কোড দেখা যাবে।`
+                        : `QR code will appear once a live HTTPS URL is selected.`}
                     </span>
                   </>
                 )}
@@ -587,18 +635,27 @@ export function AdminQrTab({ settings, lang, adminUid, adminEmail, onRefresh }: 
           </div>
 
           <div className="space-y-1 text-sm">
-            <p className="font-bold text-[#0F2238] tabular-nums">
-              Appointment Helpline: {CLINIC_INFO.appointmentPhone}
-            </p>
-            <p className="text-xs text-slate-600 tabular-nums">
-              Medicine Shop: {CLINIC_INFO.medicinePhone} · {CLINIC_INFO.hours} (Closed Sunday)
-            </p>
-            <p className="text-xs font-medium text-slate-700 pt-1">
-              Court More, Bagbazar, Chandannagar, Hooghly
-            </p>
+            {displayInfo.phone && (
+              <p className="font-bold text-[#0F2238] tabular-nums">
+                Appointment Helpline: {displayInfo.phone}
+              </p>
+            )}
+            {(displayInfo.medicinePhone || displayInfo.hours) && (
+              <p className="text-xs text-slate-600 tabular-nums">
+                {[
+                  displayInfo.medicinePhone ? `Medicine Shop: ${displayInfo.medicinePhone}` : '',
+                  displayInfo.hours ? `${displayInfo.hours}${isLegacy ? ' (Closed Sunday)' : ''}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            )}
+            {displayInfo.address && (
+              <p className="text-xs font-medium text-slate-700 pt-1">{displayInfo.address}</p>
+            )}
           </div>
           <p className="text-[11px] font-mono text-slate-500 break-all max-w-xs">
-            {canGenerateQr ? patientPortalQrUrl : currentLiveOrigin || DEFAULT_LIVE_BOOKING_URL}
+            {canGenerateQr ? patientPortalQrUrl : defaultBookingUrl}
           </p>
         </div>
       </div>

@@ -29,6 +29,8 @@ export interface TenantDoctorInput {
   chamberSummaryBn?: string;
   displayOrder?: number;
   isActive?: boolean;
+  consultationFee?: number;
+  showFeeToPatients?: boolean;
 }
 
 const SAFE_DOCTOR_ID_PATTERN = /^[a-zA-Z0-9_-]{1,180}$/;
@@ -112,6 +114,14 @@ export function buildTenantDoctorPayload(
   if (attachedHospitalBn) payload.attachedHospitalBn = attachedHospitalBn;
   if (chamberSummary) payload.chamberSummary = chamberSummary;
   if (chamberSummaryBn) payload.chamberSummaryBn = chamberSummaryBn;
+
+  if (input.consultationFee !== undefined && Number.isFinite(Number(input.consultationFee))) {
+    const fee = Math.max(0, Math.min(100000, Math.round(Number(input.consultationFee) * 100) / 100));
+    payload.consultationFee = fee;
+  }
+  if (typeof input.showFeeToPatients === 'boolean') {
+    payload.showFeeToPatients = input.showFeeToPatients;
+  }
 
   return { doctorId, payload };
 }

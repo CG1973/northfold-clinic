@@ -30,6 +30,7 @@ interface Props {
   photoDrafts: DoctorPhotoImportDraft[];
   onAddPhotoDrafts?: (drafts: DoctorPhotoImportDraft[]) => void;
   onRemovePhotoDraft?: (key: string) => void;
+  onDoctorsChanged?: () => Promise<void>;
 }
 
 interface DoctorFormState {
@@ -42,6 +43,8 @@ interface DoctorFormState {
   chamberSummary: string;
   chamberSummaryBn: string;
   attachedHospital: string;
+  consultationFee: string;
+  showFeeToPatients: boolean;
   displayOrder: number;
   isActive: boolean;
   sourceDraftKey: string | null;
@@ -57,6 +60,8 @@ const EMPTY_FORM: DoctorFormState = {
   chamberSummary: '',
   chamberSummaryBn: '',
   attachedHospital: '',
+  consultationFee: '',
+  showFeeToPatients: false,
   displayOrder: 1,
   isActive: true,
   sourceDraftKey: null,
@@ -70,6 +75,7 @@ export function TenantDoctorsManager({
   photoDrafts,
   onAddPhotoDrafts,
   onRemovePhotoDraft,
+  onDoctorsChanged,
 }: Props) {
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [loading, setLoading] = useState(true);
@@ -155,6 +161,11 @@ export function TenantDoctorsManager({
       chamberSummary: doctor.chamberSummary || '',
       chamberSummaryBn: doctor.chamberSummaryBn || '',
       attachedHospital: doctor.attachedHospital || '',
+      consultationFee:
+        typeof doctor.consultationFee === 'number' && doctor.consultationFee > 0
+          ? String(doctor.consultationFee)
+          : '',
+      showFeeToPatients: Boolean(doctor.showFeeToPatients),
       displayOrder: doctor.displayOrder,
       isActive: doctor.isActive,
       sourceDraftKey: null,
@@ -169,6 +180,9 @@ export function TenantDoctorsManager({
     const summary =
       draft.visitingHours ||
       (draft.chamberTimings.length > 0 ? draft.chamberTimings.join(' · ') : '');
+    const numericFee = draft.consultationFee
+      ? String(draft.consultationFee).replace(/[^\d.]/g, '')
+      : '';
     setForm({
       doctorId: '',
       name: draft.name || '',
@@ -179,6 +193,8 @@ export function TenantDoctorsManager({
       chamberSummary: summary,
       chamberSummaryBn: '',
       attachedHospital: '',
+      consultationFee: numericFee,
+      showFeeToPatients: false,
       displayOrder: doctors.length + 1,
       isActive: true,
       sourceDraftKey: key,
@@ -194,6 +210,10 @@ export function TenantDoctorsManager({
     setBanner(null);
     setSaving(true);
     try {
+      const parsedFee =
+        form.consultationFee.trim() === ''
+          ? 0
+          : Math.max(0, Math.min(100000, Number(form.consultationFee.trim()) || 0));
       const result = await saveClinicDoctor(
         clinic,
         {
@@ -206,6 +226,8 @@ export function TenantDoctorsManager({
           chamberSummary: form.chamberSummary,
           chamberSummaryBn: form.chamberSummaryBn,
           attachedHospital: form.attachedHospital,
+          consultationFee: parsedFee,
+          showFeeToPatients: form.showFeeToPatients,
           displayOrder: form.displayOrder,
           isActive: form.isActive,
         },
@@ -217,6 +239,7 @@ export function TenantDoctorsManager({
       }
       setFormOpen(false);
       await loadDoctors();
+      await onDoctorsChanged?.();
       setBanner({
         type: 'success',
         message:
@@ -277,6 +300,7 @@ export function TenantDoctorsManager({
         }
       }
       await loadDoctors();
+      await onDoctorsChanged?.();
       if (savedCount > 0) {
         setBanner({
           type: firstError ? 'error' : 'success',
@@ -306,6 +330,7 @@ export function TenantDoctorsManager({
     try {
       const nextActive = await toggleClinicDoctorActive(clinic, doctor, adminUid, adminEmail);
       await loadDoctors();
+      await onDoctorsChanged?.();
       setBanner({
         type: 'success',
         message:
@@ -332,6 +357,7 @@ export function TenantDoctorsManager({
       const removedName = deleteTarget.name;
       setDeleteTarget(null);
       await loadDoctors();
+      await onDoctorsChanged?.();
       setBanner({
         type: 'success',
         message:
@@ -494,6 +520,32 @@ export function TenantDoctorsManager({
                 {d.attachedHospital && (
                   <p className="text-[11px] text-slate-500 mt-1">{d.attachedHospital}</p>
                 )}
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  {typeof d.consultationFee === 'number' && d.consultationFee > 0 ? (
+                    <span className="font-semibold text-[#0B3B66] bg-[#F0F6FC] border border-[#CFE0F2] px-2 py-0.5 rounded tabular-nums">
+                      {lang === 'bn' ? `ফি: ₹${d.consultationFee}` : `Fee: ₹${d.consultationFee}`}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500 text-[11px]">
+                      {lang === 'bn' ? 'ফি সেট করা হয়নি' : 'Fee not set'}
+                    </span>
+                  )}
+                  {typeof d.consultationFee === 'number' && d.consultationFee > 0 && (
+                    <span
+                      className={`text-[11px] font-medium ${
+                        d.showFeeToPatients ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {d.showFeeToPatients
+                        ? lang === 'bn'
+                          ? 'রোগীরা দেখতে পাবে'
+                          : 'Visible to patients'
+                        : lang === 'bn'
+                        ? 'রোগীদের কাছে গোপন'
+                        : 'Hidden from patients'}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
@@ -717,6 +769,36 @@ export function TenantDoctorsManager({
                   placeholder="e.g. Mon, Wed, Fri — 5:00 PM to 8:00 PM"
                   className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'ডাক্তারের ফি (₹ টাকা)' : 'Consultation Fee (₹ INR)'}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  step="1"
+                  value={form.consultationFee}
+                  onChange={(e) => setForm({ ...form, consultationFee: e.target.value })}
+                  placeholder={lang === 'bn' ? 'যেমন: 500' : 'e.g. 500'}
+                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm tabular-nums"
+                />
+              </div>
+              <div className="flex items-end">
+                <label className="inline-flex items-center gap-2 min-h-[42px] text-xs font-semibold text-[#0F2238] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.showFeeToPatients}
+                    onChange={(e) => setForm({ ...form, showFeeToPatients: e.target.checked })}
+                    className="w-4 h-4 accent-[#0B3B66]"
+                  />
+                  <span>
+                    {lang === 'bn'
+                      ? 'বুকিংয়ে রোগীদের ফি দেখান'
+                      : 'Show fee to patients during booking'}
+                  </span>
+                </label>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">

@@ -94,7 +94,7 @@ export function PatientPortal({
     lang === 'bn' && clinic.additionalInfoBn
       ? clinic.additionalInfoBn
       : clinic.additionalInfo || '';
-  const showLookup = isLegacyClinic;
+  const showLookup = true;
   const todayIso = getTodayIST();
 
   const activeNotices = useMemo(() => {
@@ -514,6 +514,17 @@ export function PatientPortal({
                             : doctor.attachedHospital}
                         </p>
                       )}
+                      {doctor.showFeeToPatients &&
+                        typeof doctor.consultationFee === 'number' &&
+                        doctor.consultationFee > 0 && (
+                          <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#15803D] bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1 font-mono tabular-nums">
+                            <span>
+                              {lang === 'bn'
+                                ? `ভিজিট ফি: ₹${doctor.consultationFee}`
+                                : `Consultation Fee: ₹${doctor.consultationFee}`}
+                            </span>
+                          </p>
+                        )}
 
                       {/* Chamber Days & Times */}
                       <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
@@ -576,9 +587,13 @@ export function PatientPortal({
           </section>
         )}
 
-        {/* Secure Individual Booking Lookup (shown only for active root-backed clinic in Phase 1) */}
+        {/* Secure Individual Booking Lookup */}
         {showLookup && (
-          <BookingLookupSection lang={lang} onFound={(receipt) => setLookupSlip(receipt)} />
+          <BookingLookupSection
+            clinic={clinic}
+            lang={lang}
+            onFound={(receipt) => setLookupSlip(receipt)}
+          />
         )}
 
         {/* Clinic Footer */}
@@ -643,6 +658,7 @@ export function PatientPortal({
 
       {lookupSlip && (
         <AppointmentSlipModal
+          clinic={clinic}
           slip={lookupSlip}
           lang={lang}
           onClose={() => setLookupSlip(null)}

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   AlertCircle,
@@ -14,13 +14,15 @@ import {
   saveScheduleAndSyncFutureSlots,
   writeAuditLog,
 } from '../lib/bookingService';
+import { resolveClinicCollectionPaths } from '../lib/clinicCollectionPaths';
 import { INITIAL_DOCTORS, INITIAL_SCHEDULES } from '../lib/clinicData';
 import { generateSafeId } from '../lib/crypto';
 import { formatReadableDate, formatWeekdays, getTodayIST, isSunday } from '../lib/dateUtils';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import type { Doctor, Holiday, Language, Schedule, SessionType } from '../types';
+import type { Clinic, Doctor, Holiday, Language, Schedule, SessionType } from '../types';
 
 interface Props {
+  clinic?: Clinic;
   doctors: Doctor[];
   schedules: Schedule[];
   holidays: Holiday[];
@@ -52,6 +54,7 @@ interface DraftState {
 }
 
 export function AdminSchedulesTab({
+  clinic,
   doctors,
   schedules,
   holidays,
@@ -60,6 +63,8 @@ export function AdminSchedulesTab({
   adminEmail,
   onRefresh,
 }: Props) {
+  const paths = resolveClinicCollectionPaths(clinic);
+  const isLegacy = paths.isLegacyRoot;
   const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string>('all');
   const [drafts, setDrafts] = useState<Record<string, DraftState>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -72,14 +77,16 @@ export function AdminSchedulesTab({
   // Holiday form
   const [hDate, setHDate] = useState(getTodayIST());
   const [hScope, setHScope] = useState<'clinic' | 'doctor'>('clinic');
-  const [hDoctorId, setHDoctorId] = useState(doctors[0]?.doctorId || INITIAL_DOCTORS[0].doctorId);
+  const [hDoctorId, setHDoctorId] = useState(
+    doctors[0]?.doctorId || (isLegacy ? INITIAL_DOCTORS[0].doctorId : '')
+  );
   const [hReason, setHReason] = useState('');
   const [addingHoliday, setAddingHoliday] = useState(false);
 
   // Add new session form
   const [showAddSession, setShowAddSession] = useState(false);
   const [newSched, setNewSched] = useState({
-    doctorId: doctors[0]?.doctorId || INITIAL_DOCTORS[0].doctorId,
+    doctorId: doctors[0]?.doctorId || (isLegacy ? INITIAL_DOCTORS[0].doctorId : ''),
     label: '',
     labelBn: '',
     sessionType: 'evening' as SessionType,
@@ -91,6 +98,17 @@ export function AdminSchedulesTab({
     isEnabled: true,
   });
 
+  useEffect(() => {
+    if (doctors.length > 0) {
+      if (!newSched.doctorId || !doctors.some((d) => d.doctorId === newSched.doctorId)) {
+        setNewSched((prev) => ({ ...prev, doctorId: doctors[0].doctorId }));
+      }
+      if (!hDoctorId || !doctors.some((d) => d.doctorId === hDoctorId)) {
+        setHDoctorId(doctors[0].doctorId);
+      }
+    }
+  }, [doctors, newSched.doctorId, hDoctorId]);
+
   const doctorMap = useMemo(() => {
     const map = new Map<string, Doctor>();
     for (const d of doctors) map.set(d.doctorId, d);
@@ -98,14 +116,16 @@ export function AdminSchedulesTab({
   }, [doctors]);
 
   const missingDoctorsCount = useMemo(() => {
+    if (!isLegacy) return 0;
     const existing = new Set(doctors.map((d) => d.doctorId));
     return INITIAL_DOCTORS.filter((d) => !existing.has(d.doctorId)).length;
-  }, [doctors]);
+  }, [doctors, isLegacy]);
 
   const missingSchedulesCount = useMemo(() => {
+    if (!isLegacy) return 0;
     const existing = new Set(schedules.map((s) => s.sessionId));
     return INITIAL_SCHEDULES.filter((s) => !existing.has(s.sessionId)).length;
-  }, [schedules]);
+  }, [schedules, isLegacy]);
 
   function getDraft(s: Schedule): DraftState {
     return (
@@ -200,6 +220,7 @@ export function AdminSchedulesTab({
     setSavingId(s.sessionId);
     try {
       const result = await saveScheduleAndSyncFutureSlots({
+        clinic,
         sessionId: s.sessionId,
         doctorId: s.doctorId,
         label: d.label,
@@ -276,6 +297,7 @@ export function AdminSchedulesTab({
 
     try {
       await saveScheduleAndSyncFutureSlots({
+        clinic,
         sessionId,
         doctorId: newSched.doctorId,
         label: newSched.label.trim(),
@@ -328,10 +350,18 @@ export function AdminSchedulesTab({
       });
       return;
     }
+    if (hScope === 'doctor' && !hDoctorId) {
+      setStatusBanner({
+        type: 'error',
+        message: lang === 'bn' ? 'একজন ডাক্তার নির্বাচন করুন।' : 'Please select a doctor.',
+      });
+      return;
+    }
     const holidayId = hScope === 'clinic' ? `${hDate}__clinic` : `${hDate}__${hDoctorId}`;
     setAddingHoliday(true);
     try {
-      await setDoc(doc(db, 'holidays', holidayId), {
+      await setDoc(doc(db, paths.holidays, holidayId), {
+        ...(isLegacy ? {} : { clinicId: paths.clinicId }),
         holidayId,
         date: hDate,
         scope: hScope,
@@ -346,7 +376,8 @@ export function AdminSchedulesTab({
         'DECLARE_HOLIDAY',
         'holiday',
         holidayId,
-        `Declared ${hScope} holiday on ${hDate}: ${hReason.trim()}.`
+        `Declared ${hScope} holiday on ${hDate}: ${hReason.trim()}.`,
+        clinic
       );
       setHReason('');
       await onRefresh();
@@ -359,7 +390,7 @@ export function AdminSchedulesTab({
       });
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.CREATE, `holidays/${holidayId}`);
+        handleFirestoreError(err, OperationType.CREATE, `${paths.holidays}/${holidayId}`);
       } catch (f) {
         setStatusBanner({
           type: 'error',
@@ -373,18 +404,19 @@ export function AdminSchedulesTab({
 
   async function handleDeleteHoliday(h: Holiday) {
     try {
-      await deleteDoc(doc(db, 'holidays', h.holidayId));
+      await deleteDoc(doc(db, paths.holidays, h.holidayId));
       await writeAuditLog(
         adminUid,
         adminEmail,
         'REMOVE_HOLIDAY',
         'holiday',
         h.holidayId,
-        `Removed holiday on ${h.date}.`
+        `Removed holiday on ${h.date}.`,
+        clinic
       );
       await onRefresh();
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `holidays/${h.holidayId}`);
+      handleFirestoreError(err, OperationType.DELETE, `${paths.holidays}/${h.holidayId}`);
     }
   }
 
@@ -400,8 +432,8 @@ export function AdminSchedulesTab({
 
   return (
     <div className="space-y-8">
-      {/* Sync Missing Defaults Callout */}
-      {(missingDoctorsCount > 0 || missingSchedulesCount > 0) && (
+      {/* Sync Missing Defaults Callout (Legacy Surokkha only) */}
+      {isLegacy && (missingDoctorsCount > 0 || missingSchedulesCount > 0) && (
         <div className="bg-white border border-[#9EC0DF] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <p className="text-base font-bold text-[#0B3B66]">
@@ -586,10 +618,36 @@ export function AdminSchedulesTab({
 
         {/* Editable Session Cards */}
         {visibleSchedules.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
-            {lang === 'bn'
-              ? 'কোনো সেশন পাওয়া যায়নি। উপরের "ডিফল্ট সময়সূচি সিঙ্ক করুন" বাটনে ক্লিক করুন।'
-              : 'No schedules found in Firestore yet. Click "Sync Default Schedules" above to populate the 9 doctors and their weekly chamber timings.'}
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600 space-y-3">
+            {isLegacy ? (
+              <p>
+                {lang === 'bn'
+                  ? 'কোনো সেশন পাওয়া যায়নি। উপরের "ডিফল্ট সময়সূচি সিঙ্ক করুন" বাটনে ক্লিক করুন।'
+                  : 'No schedules found in Firestore yet. Click "Sync Default Schedules" above to populate the 9 doctors and their weekly chamber timings.'}
+              </p>
+            ) : doctors.length === 0 ? (
+              <p>
+                {lang === 'bn'
+                  ? 'সময়সূচি যোগ করার আগে প্রথমে "ডাক্তারগণ" ট্যাব থেকে অন্তত একজন ডাক্তার যোগ করুন।'
+                  : 'Add at least one doctor in the "Doctors" tab first before creating chamber schedules.'}
+              </p>
+            ) : (
+              <>
+                <p>
+                  {lang === 'bn'
+                    ? 'এই ক্লিনিকের ডাক্তারদের চেম্বারের দিন ও সময় এখনও সেট করা হয়নি। নিচের বাটনে ক্লিক করে নতুন সেশন যোগ করুন।'
+                    : 'No chamber schedules have been added for this clinic yet. Click below to add weekly days and times for your doctors.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowAddSession(true)}
+                  className="min-h-[42px] px-4 rounded-lg bg-[#0B3B66] text-white text-xs font-semibold hover:bg-[#0E4D85] inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'প্রথম সেশন যোগ করুন' : 'Add First Session'}</span>
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -808,7 +866,7 @@ export function AdminSchedulesTab({
               onChange={(e) => setHDoctorId(e.target.value)}
               className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
             >
-              {(doctors.length > 0 ? doctors : INITIAL_DOCTORS).map((d) => (
+              {(doctors.length > 0 ? doctors : isLegacy ? INITIAL_DOCTORS : []).map((d) => (
                 <option key={d.doctorId} value={d.doctorId}>
                   {d.name}
                 </option>

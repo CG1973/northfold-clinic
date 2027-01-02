@@ -7,9 +7,18 @@ import {
 } from '../lib/bookingService';
 import { formatReadableDate, formatWeekdays, isValidIndianPhone } from '../lib/dateUtils';
 import { t } from '../lib/i18n';
-import type { BookingResult, DailySlot, Doctor, Holiday, Language, Schedule } from '../types';
+import type {
+  BookingResult,
+  Clinic,
+  DailySlot,
+  Doctor,
+  Holiday,
+  Language,
+  Schedule,
+} from '../types';
 
 interface Props {
+  clinic?: Clinic;
   doctor: Doctor;
   doctors?: Doctor[];
   onChangeDoctorId?: (doctorId: string) => void;
@@ -23,6 +32,7 @@ interface Props {
 }
 
 export function BookingModal({
+  clinic,
   doctor,
   doctors,
   onChangeDoctorId,
@@ -107,6 +117,7 @@ export function BookingModal({
     setSubmitting(true);
     try {
       const result = await bookAppointmentAtomic({
+        clinic,
         doctor,
         schedule: selectedSchedule,
         patientName,
@@ -148,6 +159,15 @@ export function BookingModal({
               {lang === 'bn' ? doctor.nameBn : doctor.name}
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">{doctor.qualifications}</p>
+            {typeof doctor.consultationFee === 'number' &&
+              doctor.consultationFee > 0 &&
+              (bookingSource === 'walk-in' || doctor.showFeeToPatients) && (
+                <p className="text-xs font-semibold text-[#15803D] font-mono mt-1">
+                  {lang === 'bn'
+                    ? `ভিজিট ফি: ₹${doctor.consultationFee}`
+                    : `Fee: ₹${doctor.consultationFee}`}
+                </p>
+              )}
           </div>
           <button
             type="button"

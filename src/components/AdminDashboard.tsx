@@ -12,9 +12,12 @@ import {
 } from 'firebase/firestore';
 import {
   AlertCircle,
+  Banknote,
   Calendar,
   CheckCircle2,
+  CreditCard,
   Download,
+  FileSpreadsheet,
   History,
   LayoutDashboard,
   Loader2,
@@ -25,20 +28,25 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Smartphone,
   Stethoscope,
   Trash2,
   Users,
+  Wallet,
 } from 'lucide-react';
 import {
   deleteAppointmentAtomic,
   resolveNextAvailableSession,
+  updateAppointmentPaymentAtomic,
   updateAppointmentStatusAtomic,
 } from '../lib/bookingService';
+import { resolveClinicCollectionPaths } from '../lib/clinicCollectionPaths';
 import { CLINIC_INFO } from '../lib/clinicData';
 import { formatReadableDate, formatShortDate, getTodayIST } from '../lib/dateUtils';
 import { auth, db } from '../lib/firebase';
 import { statusLabel } from '../lib/i18n';
-import { downloadDoctorReportPdf } from '../lib/pdfService';
+import { downloadAppointmentsCsv, downloadDoctorReportPdf } from '../lib/pdfService';
+import type { DoctorPhotoImportDraft } from '../lib/saasServiceInterfaces';
 import type {
   Appointment,
   AuditLog,
@@ -50,6 +58,8 @@ import type {
   Doctor,
   Holiday,
   Language,
+  PatientPaymentMode,
+  PatientPaymentStatus,
   Schedule,
 } from '../types';
 import { AdminDoctorsTab } from './AdminDoctorsTab';
@@ -57,6 +67,7 @@ import { AdminQrTab } from './AdminQrTab';
 import { AdminSchedulesTab } from './AdminSchedulesTab';
 import { AppointmentSlipModal } from './AppointmentSlipModal';
 import { BookingModal } from './BookingModal';
+import { TenantDoctorsManager } from './TenantDoctorsManager';
 
 type AdminTab = 'overview' | 'patients' | 'qr' | 'schedules' | 'doctors' | 'audit';
 
@@ -72,6 +83,63 @@ interface Props {
   onToggleLang: () => void;
   onLoggedOut: () => void;
   onRefreshPublic: () => Promise<void>;
+  photoDrafts?: DoctorPhotoImportDraft[];
+  onAddPhotoDrafts?: (drafts: DoctorPhotoImportDraft[]) => void;
+  onRemovePhotoDraft?: (key: string) => void;
+}
+
+function getEffectivePaymentStatus(apt: Appointment): PatientPaymentStatus {
+  if (apt.paymentStatus === 'paid' || apt.paymentStatus === 'waived' || apt.paymentStatus === 'unpaid') {
+    return apt.paymentStatus;
+  }
+  return 'unpaid';
+}
+
+function computeCollectionStats(rows: Appointment[], feeLookup: Record<string, number>) {
+  let arrivedCount = 0;
+  let paidCount = 0;
+  let unpaidCount = 0;
+  let waivedCount = 0;
+  let cashTotal = 0;
+  let upiTotal = 0;
+  let cardTotal = 0;
+  let pendingTotal = 0;
+
+  for (const apt of rows) {
+    if (apt.bookingStatus === 'arrived') arrivedCount++;
+    if (apt.bookingStatus === 'cancelled') continue;
+    const fee =
+      typeof apt.feeAmount === 'number' && Number.isFinite(apt.feeAmount)
+        ? apt.feeAmount
+        : feeLookup[apt.doctorId] ?? 0;
+    const pStatus = getEffectivePaymentStatus(apt);
+    if (pStatus === 'paid') {
+      paidCount++;
+      const mode = apt.paymentMode || 'cash';
+      if (mode === 'upi') upiTotal += fee;
+      else if (mode === 'card') cardTotal += fee;
+      else cashTotal += fee;
+    } else if (pStatus === 'waived') {
+      waivedCount++;
+    } else {
+      unpaidCount++;
+      pendingTotal += fee;
+    }
+  }
+
+  return {
+    totalPatients: rows.length,
+    activeCount: rows.filter((a) => a.bookingStatus !== 'cancelled').length,
+    arrivedCount,
+    paidCount,
+    unpaidCount,
+    waivedCount,
+    cashTotal,
+    upiTotal,
+    cardTotal,
+    collectedTotal: cashTotal + upiTotal + cardTotal,
+    pendingTotal,
+  };
 }
 
 export function AdminDashboard({
@@ -86,7 +154,27 @@ export function AdminDashboard({
   onToggleLang,
   onLoggedOut,
   onRefreshPublic,
+  photoDrafts = [],
+  onAddPhotoDrafts,
+  onRemovePhotoDraft,
 }: Props) {
+  const paths = useMemo(() => resolveClinicCollectionPaths(clinic), [clinic]);
+  const isLegacy = paths.isLegacyRoot;
+  const clinicDisplayName = isLegacy
+    ? CLINIC_INFO.clinicName
+    : clinic?.name || 'Clinic';
+  const clinicDisplayNameBn = isLegacy
+    ? CLINIC_INFO.clinicNameBn
+    : clinic?.nameBn || clinic?.name || 'ক্লিনিক';
+  const clinicDisplayAddress = isLegacy
+    ? CLINIC_INFO.address
+    : clinic?.address || '';
+  const clinicFilePrefix = useMemo(() => {
+    if (isLegacy) return 'Surokkha';
+    const raw = (clinic?.name || clinic?.slug || 'Clinic').replace(/[^a-zA-Z0-9]+/g, '-');
+    return raw.replace(/^-|-$/g, '') || 'Clinic';
+  }, [isLegacy, clinic?.name, clinic?.slug]);
+
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -104,6 +192,13 @@ export function AdminDashboard({
   const [deleteReason, setDeleteReason] = useState('');
   const [deleting, setDeleting] = useState(false);
 
+  // Reception Fee Collection Modal
+  const [paymentTarget, setPaymentTarget] = useState<Appointment | null>(null);
+  const [paymentAmountInput, setPaymentAmountInput] = useState('');
+  const [paymentModeInput, setPaymentModeInput] = useState<PatientPaymentMode>('cash');
+  const [markArrivedInput, setMarkArrivedInput] = useState(true);
+  const [savingPayment, setSavingPayment] = useState(false);
+
   // Patient list filters & automatic date organization (Asia/Kolkata)
   const todayStr = getTodayIST();
   const [dateScope, setDateScope] = useState<'all' | 'today' | 'upcoming' | 'history'>('today');
@@ -112,6 +207,7 @@ export function AdminDashboard({
   const [filterSession, setFilterSession] = useState('all');
   const [filterDate, setFilterDate] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | BookingStatus>('all');
+  const [filterPayment, setFilterPayment] = useState<'all' | PatientPaymentStatus>('all');
   const [lastAptDoc, setLastAptDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMoreApts, setHasMoreApts] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -131,14 +227,14 @@ export function AdminDashboard({
       const raw = err instanceof Error ? err.message : String(err);
       if (code === 'permission-denied' || raw.toLowerCase().includes('permission')) {
         return lang === 'bn'
-          ? `অ্যাপয়েন্টমেন্ট লোড করা যায়নি (permission-denied)। আপনার বর্তমান অ্যাকাউন্ট (${user.uid}) এখনও Surokkha ক্লিনিকের Owner/Admin হিসেবে যুক্ত নেই। /master পেজে গিয়ে "Register Surokkha Clinic" করে "Owner" বাটনে আপনার UID ও ইমেইল সেভ করুন, তারপর Refresh করুন।`
-          : `Could not load appointments (permission-denied). Your signed-in account (${user.uid}) is not assigned as Surokkha owner/admin in Firestore yet. Open /master, register Surokkha Clinic, assign your UID via "Owner", and click Refresh.`;
+          ? `অ্যাপয়েন্টমেন্ট লোড করা যায়নি (permission-denied)। আপনার বর্তমান অ্যাকাউন্ট (${user.uid}) এখনও ${clinicDisplayName} ক্লিনিকের Owner/Admin হিসেবে যুক্ত নেই। /master পেজে গিয়ে এই ক্লিনিকে আপনার UID ও ইমেইল যুক্ত করুন, তারপর Refresh করুন।`
+          : `Could not load appointments (permission-denied). Your signed-in account (${user.uid}) is not assigned as ${clinicDisplayName} owner/admin in Firestore yet. Open /master, assign your UID to this clinic, and click Refresh.`;
       }
       return lang === 'bn'
         ? `অ্যাপয়েন্টমেন্ট লোড করতে সমস্যা হয়েছে: ${raw}`
         : `Failed to load appointments: ${raw}`;
     },
-    [lang, user.uid]
+    [lang, user.uid, clinicDisplayName]
   );
 
   const fetchAdminData = useCallback(async () => {
@@ -147,9 +243,9 @@ export function AdminDashboard({
     try {
       const [aptResult, logResult] = await Promise.allSettled([
         getDocs(
-          query(collection(db, 'appointments'), orderBy('createdAt', 'desc'), limit(PAGE_SIZE))
+          query(collection(db, paths.appointments), orderBy('createdAt', 'desc'), limit(PAGE_SIZE))
         ),
-        getDocs(query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(80))),
+        getDocs(query(collection(db, paths.auditLogs), orderBy('createdAt', 'desc'), limit(80))),
       ]);
 
       if (aptResult.status === 'fulfilled') {
@@ -174,7 +270,7 @@ export function AdminDashboard({
     } finally {
       setLoadingData(false);
     }
-  }, [formatLoadError]);
+  }, [formatLoadError, paths.appointments, paths.auditLogs]);
 
   const loadOlderAppointments = useCallback(async () => {
     if (!lastAptDoc || loadingMore) return;
@@ -182,7 +278,7 @@ export function AdminDashboard({
     try {
       const moreSnap = await getDocs(
         query(
-          collection(db, 'appointments'),
+          collection(db, paths.appointments),
           orderBy('createdAt', 'desc'),
           startAfter(lastAptDoc),
           limit(PAGE_SIZE)
@@ -201,7 +297,7 @@ export function AdminDashboard({
     } finally {
       setLoadingMore(false);
     }
-  }, [lastAptDoc, loadingMore, formatLoadError]);
+  }, [lastAptDoc, loadingMore, formatLoadError, paths.appointments]);
 
   useEffect(() => {
     void fetchAdminData();
@@ -210,6 +306,94 @@ export function AdminDashboard({
   const handleRefreshAll = useCallback(async () => {
     await Promise.all([onRefreshPublic(), fetchAdminData()]);
   }, [onRefreshPublic, fetchAdminData]);
+
+  const feeLookup = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const d of doctors) {
+      map[d.doctorId] =
+        typeof d.consultationFee === 'number' && Number.isFinite(d.consultationFee)
+          ? d.consultationFee
+          : 0;
+    }
+    return map;
+  }, [doctors]);
+
+  function getAppointmentFee(apt: Appointment): number {
+    if (typeof apt.feeAmount === 'number' && Number.isFinite(apt.feeAmount)) {
+      return apt.feeAmount;
+    }
+    return feeLookup[apt.doctorId] ?? 0;
+  }
+
+  function openPaymentModal(apt: Appointment) {
+    const defaultFee = getAppointmentFee(apt);
+    setPaymentTarget(apt);
+    setPaymentAmountInput(String(defaultFee > 0 ? defaultFee : ''));
+    setPaymentModeInput(apt.paymentMode || 'cash');
+    setMarkArrivedInput(apt.bookingStatus === 'confirmed');
+  }
+
+  async function handleSavePayment(nextPaymentStatus: PatientPaymentStatus) {
+    if (!paymentTarget) return;
+    const parsedFee = paymentAmountInput.trim() === '' ? 0 : Number(paymentAmountInput);
+    if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 100000) {
+      setActionBanner({
+        type: 'error',
+        message:
+          lang === 'bn'
+            ? 'সঠিক ফি পরিমাণ লিখুন (০ থেকে ১০০,০০০ টাকার মধ্যে)।'
+            : 'Please enter a valid fee amount between 0 and 100,000.',
+      });
+      return;
+    }
+
+    setSavingPayment(true);
+    setUpdatingId(paymentTarget.appointmentId);
+    setActionBanner(null);
+    try {
+      await updateAppointmentPaymentAtomic(
+        paymentTarget,
+        {
+          paymentStatus: nextPaymentStatus,
+          paymentMode: paymentModeInput,
+          feeAmount: parsedFee,
+          markArrivedIfConfirmed: markArrivedInput,
+        },
+        user.uid,
+        user.email,
+        clinic
+      );
+      const targetSerial = String(paymentTarget.serialNumber).padStart(2, '0');
+      const targetName = paymentTarget.patientName;
+      setPaymentTarget(null);
+      await handleRefreshAll();
+      setActionBanner({
+        type: 'success',
+        message:
+          lang === 'bn'
+            ? nextPaymentStatus === 'paid'
+              ? `সিরিয়াল #${targetSerial} (${targetName}) — ₹${parsedFee} (${paymentModeInput.toUpperCase()}) জমা নেওয়া হয়েছে।`
+              : nextPaymentStatus === 'waived'
+              ? `সিরিয়াল #${targetSerial} (${targetName}) — ফি মওকুফ (Waived) করা হয়েছে।`
+              : `সিরিয়াল #${targetSerial} (${targetName}) — পেমেন্ট বকেয়া (Unpaid) করা হয়েছে।`
+            : nextPaymentStatus === 'paid'
+            ? `Collected ₹${parsedFee} (${paymentModeInput.toUpperCase()}) for Serial #${targetSerial} (${targetName}).`
+            : `Updated payment status for Serial #${targetSerial} (${targetName}) to ${nextPaymentStatus.toUpperCase()}.`,
+      });
+    } catch (err) {
+      let msg = err instanceof Error ? err.message : 'Failed to update payment.';
+      try {
+        const parsed = JSON.parse(msg);
+        if (parsed?.error) msg = parsed.error;
+      } catch {
+        // plain message
+      }
+      setActionBanner({ type: 'error', message: msg });
+    } finally {
+      setSavingPayment(false);
+      setUpdatingId(null);
+    }
+  }
 
   async function handleStatusChange(apt: Appointment, nextStatus: BookingStatus, reason = '') {
     setUpdatingId(apt.appointmentId);
@@ -220,7 +404,8 @@ export function AdminDashboard({
         nextStatus,
         reason || apt.notes || '',
         user.uid,
-        user.email
+        user.email,
+        clinic
       );
       await handleRefreshAll();
       setActionBanner({
@@ -265,7 +450,8 @@ export function AdminDashboard({
         deleteTarget,
         deleteReason.trim(),
         user.uid,
-        user.email
+        user.email,
+        clinic
       );
       const deletedSerial = String(deleteTarget.serialNumber).padStart(2, '0');
       const deletedName = deleteTarget.patientName;
@@ -353,6 +539,15 @@ export function AdminDashboard({
       .slice(0, 12);
   }, [appointments]);
 
+  const todayStats = useMemo(
+    () =>
+      computeCollectionStats(
+        appointments.filter((a) => a.appointmentDate === todayStr),
+        feeLookup
+      ),
+    [appointments, todayStr, feeLookup]
+  );
+
   const filteredAppointments = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return appointments
@@ -367,6 +562,7 @@ export function AdminDashboard({
         if (filterDoctor !== 'all' && a.doctorId !== filterDoctor) return false;
         if (filterSession !== 'all' && a.sessionId !== filterSession) return false;
         if (filterStatus !== 'all' && a.bookingStatus !== filterStatus) return false;
+        if (filterPayment !== 'all' && getEffectivePaymentStatus(a) !== filterPayment) return false;
         if (!q) return true;
         return (
           a.patientName.toLowerCase().includes(q) ||
@@ -386,7 +582,22 @@ export function AdminDashboard({
           a.serialNumber - b.serialNumber
         );
       });
-  }, [appointments, searchTerm, filterDoctor, filterSession, filterDate, filterStatus, dateScope, todayStr]);
+  }, [
+    appointments,
+    searchTerm,
+    filterDoctor,
+    filterSession,
+    filterDate,
+    filterStatus,
+    filterPayment,
+    dateScope,
+    todayStr,
+  ]);
+
+  const filteredStats = useMemo(
+    () => computeCollectionStats(filteredAppointments, feeLookup),
+    [filteredAppointments, feeLookup]
+  );
 
   const availableSessions = useMemo(() => {
     return schedules
@@ -423,16 +634,14 @@ export function AdminDashboard({
     ? `${selectedDoctorObj.name}${selectedSessionObj ? ` (${selectedSessionObj.label})` : ''} — ${scopeLabel}`
     : `${selectedSessionObj ? `${selectedSessionObj.label} — ` : ''}Patient List — ${scopeLabel}`;
 
-  const listSubtitle = `${selectedDoctorTiming ? `Chamber: ${selectedDoctorTiming}  |  ` : ''}Total: ${filteredAppointments.length}  |  Active: ${
-    filteredAppointments.filter((a) => a.bookingStatus !== 'cancelled').length
-  }  |  Cancelled: ${filteredAppointments.filter((a) => a.bookingStatus === 'cancelled').length}`;
+  const listSubtitle = `${selectedDoctorTiming ? `Chamber: ${selectedDoctorTiming}  |  ` : ''}Total: ${filteredStats.totalPatients}  |  Paid: ${filteredStats.paidCount}  |  Unpaid: ${filteredStats.unpaidCount}  |  Collected: Rs. ${filteredStats.collectedTotal}  |  Pending: Rs. ${filteredStats.pendingTotal}`;
 
   const navItems: { id: AdminTab; labelBn: string; labelEn: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', labelBn: 'ড্যাশবোর্ড', labelEn: 'Dashboard', icon: LayoutDashboard },
-    { id: 'patients', labelBn: 'রোগীর তালিকা', labelEn: 'Patient List', icon: Users },
+    { id: 'patients', labelBn: 'রোগীর তালিকা ও ফি', labelEn: 'Patients & Fees', icon: Users },
     { id: 'qr', labelBn: 'ক্লিনিক QR কোড', labelEn: 'Clinic QR Code', icon: QrCode },
     { id: 'schedules', labelBn: 'সময়সূচি ও ছুটি', labelEn: 'Schedules', icon: Calendar },
-    { id: 'doctors', labelBn: 'ডাক্তারগণ', labelEn: 'Doctors', icon: Stethoscope },
+    { id: 'doctors', labelBn: 'ডাক্তার ও ফি', labelEn: 'Doctors & Fees', icon: Stethoscope },
     { id: 'audit', labelBn: 'অডিট লগ', labelEn: 'Audit Logs', icon: History },
   ];
 
@@ -446,7 +655,9 @@ export function AdminDashboard({
           <ShieldCheck className="w-5 h-5 text-[#9EC0DF] shrink-0" />
           <div className="min-w-0">
             <h1 className="text-sm sm:text-base font-bold truncate">
-              {lang === 'bn' ? 'সুরক্ষা অ্যাডমিন ড্যাশবোর্ড' : 'Surokkha Admin Dashboard'}
+              {lang === 'bn'
+                ? `${clinicDisplayNameBn} অ্যাডমিন ড্যাশবোর্ড`
+                : `${clinicDisplayName} Admin Dashboard`}
             </h1>
             <p className="text-[11px] text-[#B8D4EF] truncate hidden sm:block">
               {user.email || 'Authorized Administrator'}
@@ -605,6 +816,78 @@ export function AdminDashboard({
                   </button>
                 ))}
               </div>
+
+              {/* Today's Fee Collection Summary Card */}
+              <section className="bg-white border border-emerald-200 rounded-xl p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm sm:text-base font-bold text-[#0F2238] inline-flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-[#15803D]" />
+                    <span>
+                      {lang === 'bn'
+                        ? `আজকের হিসাব ও ফি কালেকশন (${formatShortDate(todayStr)})`
+                        : `Today's Collection Summary (${formatShortDate(todayStr)})`}
+                    </span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterDate(todayStr);
+                      setFilterPayment('all');
+                      setActiveTab('patients');
+                    }}
+                    className="text-xs font-semibold text-[#0B3B66] hover:underline"
+                  >
+                    {lang === 'bn' ? 'রিসেপশনে ফি জমা নিন →' : 'Open Reception Desk →'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3">
+                    <p className="text-[11px] font-semibold text-emerald-800">
+                      {lang === 'bn' ? 'মোট আদায় (Paid)' : 'Total Collected'}
+                    </p>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-[#15803D] mt-0.5">
+                      ₹{todayStats.collectedTotal}
+                    </p>
+                    <p className="text-[11px] text-emerald-900/80 mt-0.5 tabular-nums">
+                      {lang === 'bn'
+                        ? `${todayStats.paidCount} জন পরিশোধ করেছে`
+                        : `${todayStats.paidCount} paid`}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-amber-50 border border-amber-200 p-3">
+                    <p className="text-[11px] font-semibold text-amber-900">
+                      {lang === 'bn' ? 'বকেয়া ফি (Unpaid)' : 'Pending Fees'}
+                    </p>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-amber-800 mt-0.5">
+                      ₹{todayStats.pendingTotal}
+                    </p>
+                    <p className="text-[11px] text-amber-900/80 mt-0.5 tabular-nums">
+                      {lang === 'bn'
+                        ? `${todayStats.unpaidCount} জন বাকি`
+                        : `${todayStats.unpaidCount} unpaid`}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-[#F4F8FC] border border-slate-200 p-3">
+                    <p className="text-[11px] font-semibold text-slate-600">
+                      {lang === 'bn' ? 'মাধ্যম অনুযায়ী আদায়' : 'By Payment Mode'}
+                    </p>
+                    <div className="text-xs font-mono tabular-nums text-[#0F2238] mt-1 space-y-0.5">
+                      <div>Cash: <strong>₹{todayStats.cashTotal}</strong></div>
+                      <div>UPI: <strong>₹{todayStats.upiTotal}</strong> · Card: <strong>₹{todayStats.cardTotal}</strong></div>
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#F4F8FC] border border-slate-200 p-3">
+                    <p className="text-[11px] font-semibold text-slate-600">
+                      {lang === 'bn' ? 'উপস্থিত ও মওকুফ' : 'Arrived & Waived'}
+                    </p>
+                    <div className="text-xs font-mono tabular-nums text-[#0F2238] mt-1 space-y-0.5">
+                      <div>{lang === 'bn' ? 'উপস্থিত:' : 'Arrived:'} <strong>{todayStats.arrivedCount}</strong></div>
+                      <div>{lang === 'bn' ? 'মওকুফ:' : 'Waived:'} <strong>{todayStats.waivedCount}</strong></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
 
               {/* KPI Grid */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-px bg-slate-200 border border-slate-200 rounded-xl overflow-hidden">
@@ -829,7 +1112,7 @@ export function AdminDashboard({
                   </p>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
                   <select
                     value={filterDoctor}
                     onChange={(e) => {
@@ -898,17 +1181,29 @@ export function AdminDashboard({
                     <option value="cancelled">{statusLabel('cancelled', lang)}</option>
                     <option value="no_show">{statusLabel('no_show', lang)}</option>
                   </select>
+                  <select
+                    value={filterPayment}
+                    onChange={(e) =>
+                      setFilterPayment(e.target.value as 'all' | PatientPaymentStatus)
+                    }
+                    className="min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                  >
+                    <option value="all">{lang === 'bn' ? 'সব পেমেন্ট' : 'All Payments'}</option>
+                    <option value="paid">{lang === 'bn' ? 'পরিশোধিত (Paid)' : 'Paid'}</option>
+                    <option value="unpaid">{lang === 'bn' ? 'বকেয়া (Unpaid)' : 'Unpaid'}</option>
+                    <option value="waived">{lang === 'bn' ? 'মওকুফ (Waived)' : 'Waived'}</option>
+                  </select>
                 </div>
 
-                {/* Two Prominent Mobile-Friendly Print & PDF Buttons */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                {/* Print, PDF & CSV Buttons */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="min-h-[46px] px-4 rounded-lg border-2 border-[#0B3B66] bg-white text-[#0B3B66] text-sm font-bold hover:bg-[#F0F6FC] inline-flex items-center justify-center gap-2 uppercase"
+                    className="min-h-[46px] px-4 rounded-lg border-2 border-[#0B3B66] bg-white text-[#0B3B66] text-xs sm:text-sm font-bold hover:bg-[#F0F6FC] inline-flex items-center justify-center gap-2 uppercase"
                   >
                     <Printer className="w-4 h-4 shrink-0" />
-                    <span>{lang === 'bn' ? 'প্রিন্ট করুন (রোগীর তালিকা)' : 'Print Patient List'}</span>
+                    <span>{lang === 'bn' ? 'প্রিন্ট করুন' : 'Print List'}</span>
                   </button>
                   <button
                     type="button"
@@ -917,27 +1212,102 @@ export function AdminDashboard({
                         listTitle,
                         listSubtitle,
                         filteredAppointments,
-                        `Surokkha-${filterDoctor}-${filterDate || 'all'}.pdf`
+                        `${clinicFilePrefix}-${filterDoctor}-${filterDate || dateScope}.pdf`,
+                        clinic,
+                        feeLookup
                       )
                     }
-                    className="min-h-[46px] px-4 rounded-lg bg-[#0B3B66] text-white text-sm font-bold hover:bg-[#0E4D85] inline-flex items-center justify-center gap-2 uppercase"
+                    className="min-h-[46px] px-4 rounded-lg bg-[#0B3B66] text-white text-xs sm:text-sm font-bold hover:bg-[#0E4D85] inline-flex items-center justify-center gap-2 uppercase"
                   >
                     <Download className="w-4 h-4 shrink-0" />
                     <span>{lang === 'bn' ? 'PDF ডাউনলোড' : 'Download PDF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadAppointmentsCsv(
+                        `${clinicFilePrefix}-${filterDoctor}-${filterDate || dateScope}.csv`,
+                        filteredAppointments,
+                        feeLookup
+                      )
+                    }
+                    className="min-h-[46px] px-4 rounded-lg border border-slate-300 bg-white text-[#0F2238] text-xs sm:text-sm font-bold hover:bg-slate-50 inline-flex items-center justify-center gap-2 uppercase"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                    <span>{lang === 'bn' ? 'CSV এক্সপোর্ট' : 'Export CSV'}</span>
                   </button>
                 </div>
               </div>
 
               {/* Printable Sheet Container */}
               <div className="print-sheet bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
-                <div className="border-b border-slate-200 pb-3 mb-4">
-                  <h3 className="text-base sm:text-lg font-bold text-[#0B3B66]">
-                    {CLINIC_INFO.clinicName}
-                  </h3>
-                  <p className="text-xs text-slate-600">{CLINIC_INFO.address}</p>
-                  <p className="text-xs font-semibold text-[#0F2238] mt-1">
-                    {listTitle} · {listSubtitle}
-                  </p>
+                <div className="border-b border-slate-200 pb-3 mb-4 space-y-2">
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold text-[#0B3B66]">
+                      {clinicDisplayName}
+                    </h3>
+                    {clinicDisplayAddress && (
+                      <p className="text-xs text-slate-600">{clinicDisplayAddress}</p>
+                    )}
+                    <p className="text-xs font-semibold text-[#0F2238] mt-1">
+                      {listTitle} · {listSubtitle}
+                    </p>
+                  </div>
+
+                  {/* Filtered Accounting & Fee Summary (also prints!) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-1 text-xs">
+                    <div className="rounded-lg bg-[#F4F8FC] border border-slate-200 px-3 py-2">
+                      <span className="text-slate-600 block text-[11px]">
+                        {lang === 'bn' ? 'মোট রোগী' : 'Total Patients'}
+                      </span>
+                      <strong className="text-base font-mono tabular-nums text-[#0B3B66]">
+                        {filteredStats.totalPatients}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-[#F4F8FC] border border-slate-200 px-3 py-2">
+                      <span className="text-slate-600 block text-[11px]">
+                        {lang === 'bn' ? 'উপস্থিত' : 'Arrived'}
+                      </span>
+                      <strong className="text-base font-mono tabular-nums text-[#0B3B66]">
+                        {filteredStats.arrivedCount}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
+                      <span className="text-emerald-800 block text-[11px]">
+                        {lang === 'bn' ? 'পরিশোধিত' : 'Paid'}
+                      </span>
+                      <strong className="text-base font-mono tabular-nums text-[#15803D]">
+                        {filteredStats.paidCount}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2">
+                      <span className="text-amber-900 block text-[11px]">
+                        {lang === 'bn' ? 'বকেয়া' : 'Unpaid'}
+                      </span>
+                      <strong className="text-base font-mono tabular-nums text-amber-800">
+                        {filteredStats.unpaidCount}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
+                      <span className="text-emerald-800 block text-[11px]">
+                        {lang === 'bn' ? 'মোট আদায়' : 'Collected'}
+                      </span>
+                      <strong className="text-base font-mono tabular-nums text-[#15803D]">
+                        ₹{filteredStats.collectedTotal}
+                      </strong>
+                      <span className="block text-[10px] text-emerald-900/80 font-mono tabular-nums">
+                        C:₹{filteredStats.cashTotal} U:₹{filteredStats.upiTotal} Cd:₹{filteredStats.cardTotal}
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2">
+                      <span className="text-amber-900 block text-[11px]">
+                        {lang === 'bn' ? 'বকেয়া টাকা' : 'Pending ₹'}
+                      </span>
+                      <strong className="text-base font-mono tabular-nums text-amber-800">
+                        ₹{filteredStats.pendingTotal}
+                      </strong>
+                    </div>
+                  </div>
                 </div>
 
                 {loadingData ? (
@@ -978,81 +1348,126 @@ export function AdminDashboard({
                   <>
                     {/* Mobile Card View (hidden on print & md+) */}
                     <div className="space-y-3 md:hidden no-print">
-                      {filteredAppointments.map((apt) => (
-                        <div
-                          key={apt.appointmentId}
-                          className="border border-slate-200 rounded-xl p-3.5 space-y-2.5"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="font-mono font-bold text-[#0B3B66] text-base mr-2 tabular-nums">
-                                #{String(apt.serialNumber).padStart(2, '0')}
-                              </span>
-                              <span className="font-bold text-[#0F2238] text-sm">
-                                {apt.patientName}
-                              </span>
-                              <p className="text-xs font-mono text-slate-600 mt-0.5 tabular-nums">
-                                {apt.patientPhone} · {apt.confirmationId}
-                              </p>
+                      {filteredAppointments.map((apt) => {
+                        const fee = getAppointmentFee(apt);
+                        const pStatus = getEffectivePaymentStatus(apt);
+                        return (
+                          <div
+                            key={apt.appointmentId}
+                            className="border border-slate-200 rounded-xl p-3.5 space-y-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="font-mono font-bold text-[#0B3B66] text-base mr-2 tabular-nums">
+                                  #{String(apt.serialNumber).padStart(2, '0')}
+                                </span>
+                                <span className="font-bold text-[#0F2238] text-sm">
+                                  {apt.patientName}
+                                </span>
+                                <p className="text-xs font-mono text-slate-600 mt-0.5 tabular-nums">
+                                  {apt.patientPhone} · {apt.confirmationId}
+                                </p>
+                              </div>
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <span
+                                  className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                                    apt.bookingStatus === 'cancelled'
+                                      ? 'bg-red-50 text-red-700'
+                                      : apt.bookingStatus === 'completed'
+                                      ? 'bg-[#E8F1FA] text-[#0B3B66]'
+                                      : 'bg-emerald-50 text-[#15803D]'
+                                  }`}
+                                >
+                                  {statusLabel(apt.bookingStatus, lang)}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded font-mono ${
+                                    pStatus === 'paid'
+                                      ? 'bg-emerald-100 text-emerald-900'
+                                      : pStatus === 'waived'
+                                      ? 'bg-slate-100 text-slate-700'
+                                      : 'bg-amber-100 text-amber-900'
+                                  }`}
+                                >
+                                  {fee > 0 ? `₹${fee} · ` : ''}
+                                  {pStatus === 'paid'
+                                    ? `PAID (${(apt.paymentMode || 'cash').toUpperCase()})`
+                                    : pStatus === 'waived'
+                                    ? 'WAIVED'
+                                    : 'UNPAID'}
+                                </span>
+                              </div>
                             </div>
-                            <span
-                              className={`text-[11px] font-bold px-2 py-0.5 rounded ${
-                                apt.bookingStatus === 'cancelled'
-                                  ? 'bg-red-50 text-red-700'
-                                  : apt.bookingStatus === 'completed'
-                                  ? 'bg-[#E8F1FA] text-[#0B3B66]'
-                                  : 'bg-emerald-50 text-[#15803D]'
-                              }`}
-                            >
-                              {statusLabel(apt.bookingStatus, lang)}
-                            </span>
+                            <p className="text-xs text-slate-600">
+                              {apt.doctorName} · {formatShortDate(apt.appointmentDate)} ·{' '}
+                              {apt.appointmentTime}
+                            </p>
+                            {apt.bookingStatus !== 'cancelled' && (
+                              <button
+                                type="button"
+                                disabled={updatingId === apt.appointmentId}
+                                onClick={() => openPaymentModal(apt)}
+                                className={`w-full min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                                  pStatus === 'paid'
+                                    ? 'border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                                    : 'bg-[#15803D] text-white hover:bg-[#166534]'
+                                }`}
+                              >
+                                <Banknote className="w-4 h-4 shrink-0" />
+                                <span>
+                                  {pStatus === 'paid'
+                                    ? lang === 'bn'
+                                      ? 'পেমেন্ট পরিবর্তন করুন'
+                                      : 'Edit Payment'
+                                    : lang === 'bn'
+                                    ? `ফি জমা নিন / Paid করুন${fee > 0 ? ` (₹${fee})` : ''}`
+                                    : `Collect Fee / Mark Paid${fee > 0 ? ` (₹${fee})` : ''}`}
+                                </span>
+                              </button>
+                            )}
+                            <div className="flex items-center gap-2 pt-0.5">
+                              <select
+                                disabled={updatingId === apt.appointmentId}
+                                value={apt.bookingStatus}
+                                onChange={(e) => {
+                                  const next = e.target.value as BookingStatus;
+                                  if (next === 'cancelled') {
+                                    setCancelTarget(apt);
+                                    setCancelReason('');
+                                  } else {
+                                    handleStatusChange(apt, next);
+                                  }
+                                }}
+                                className="flex-1 min-h-[40px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                              >
+                                <option value="confirmed">{statusLabel('confirmed', lang)}</option>
+                                <option value="arrived">{statusLabel('arrived', lang)}</option>
+                                <option value="completed">{statusLabel('completed', lang)}</option>
+                                <option value="no_show">{statusLabel('no_show', lang)}</option>
+                                <option value="cancelled">{statusLabel('cancelled', lang)}</option>
+                              </select>
+                              <a
+                                href={`tel:${apt.patientPhone}`}
+                                className="min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs font-semibold text-[#0B3B66] inline-flex items-center"
+                              >
+                                {lang === 'bn' ? 'কল' : 'Call'}
+                              </a>
+                              <button
+                                type="button"
+                                disabled={updatingId === apt.appointmentId || deleting}
+                                onClick={() => {
+                                  setDeleteTarget(apt);
+                                  setDeleteReason('');
+                                }}
+                                aria-label={lang === 'bn' ? 'মুছে ফেলুন' : 'Delete booking'}
+                                className="min-h-[40px] min-w-[40px] px-2.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 inline-flex items-center justify-center disabled:opacity-50"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
-                          <p className="text-xs text-slate-600">
-                            {apt.doctorName} · {formatShortDate(apt.appointmentDate)} ·{' '}
-                            {apt.appointmentTime}
-                          </p>
-                          <div className="flex items-center gap-2 pt-1">
-                            <select
-                              disabled={updatingId === apt.appointmentId}
-                              value={apt.bookingStatus}
-                              onChange={(e) => {
-                                const next = e.target.value as BookingStatus;
-                                if (next === 'cancelled') {
-                                  setCancelTarget(apt);
-                                  setCancelReason('');
-                                } else {
-                                  handleStatusChange(apt, next);
-                                }
-                              }}
-                              className="flex-1 min-h-[40px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
-                            >
-                              <option value="confirmed">{statusLabel('confirmed', lang)}</option>
-                              <option value="arrived">{statusLabel('arrived', lang)}</option>
-                              <option value="completed">{statusLabel('completed', lang)}</option>
-                              <option value="no_show">{statusLabel('no_show', lang)}</option>
-                              <option value="cancelled">{statusLabel('cancelled', lang)}</option>
-                            </select>
-                            <a
-                              href={`tel:${apt.patientPhone}`}
-                              className="min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs font-semibold text-[#0B3B66] inline-flex items-center"
-                            >
-                              {lang === 'bn' ? 'কল' : 'Call'}
-                            </a>
-                            <button
-                              type="button"
-                              disabled={updatingId === apt.appointmentId || deleting}
-                              onClick={() => {
-                                setDeleteTarget(apt);
-                                setDeleteReason('');
-                              }}
-                              aria-label={lang === 'bn' ? 'মুছে ফেলুন' : 'Delete booking'}
-                              className="min-h-[40px] min-w-[40px] px-2.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 inline-flex items-center justify-center disabled:opacity-50"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     {/* Desktop + Print Table */}
@@ -1073,76 +1488,122 @@ export function AdminDashboard({
                             <th className="py-2.5 px-2.5 font-semibold">
                               {lang === 'bn' ? 'তারিখ ও সময়' : 'Date & Time'}
                             </th>
+                            <th className="py-2.5 px-2.5 font-semibold text-right">
+                              {lang === 'bn' ? 'ফি' : 'Fee'}
+                            </th>
+                            <th className="py-2.5 px-2.5 font-semibold">
+                              {lang === 'bn' ? 'পেমেন্ট' : 'Payment'}
+                            </th>
                             <th className="py-2.5 px-2.5 font-semibold">
                               {lang === 'bn' ? 'অবস্থা' : 'Status'}
                             </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200">
-                          {filteredAppointments.map((apt) => (
-                            <tr key={apt.appointmentId}>
-                              <td className="py-2.5 px-2.5 font-mono font-bold text-[#0B3B66] tabular-nums whitespace-nowrap">
-                                #{String(apt.serialNumber).padStart(2, '0')}
-                              </td>
-                              <td className="py-2.5 px-2.5">
-                                <div className="font-semibold text-[#0F2238]">{apt.patientName}</div>
-                                <div className="text-[11px] font-mono text-slate-500">
-                                  {apt.confirmationId}
-                                </div>
-                              </td>
-                              <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
-                                {apt.patientPhone}
-                              </td>
-                              <td className="py-2.5 px-2.5">
-                                <div className="font-medium text-[#0F2238]">{apt.doctorName}</div>
-                                <div className="text-[11px] text-slate-500">{apt.sessionLabel}</div>
-                              </td>
-                              <td className="py-2.5 px-2.5 whitespace-nowrap tabular-nums">
-                                <div>{formatShortDate(apt.appointmentDate)}</div>
-                                <div className="text-[11px] text-slate-500">{apt.appointmentTime}</div>
-                              </td>
-                              <td className="py-2.5 px-2.5 whitespace-nowrap">
-                                <span className="hidden print:inline font-semibold">
-                                  {statusLabel(apt.bookingStatus, lang)}
-                                </span>
-                                <div className="print:hidden flex items-center gap-1.5">
-                                  <select
-                                    disabled={updatingId === apt.appointmentId}
-                                    value={apt.bookingStatus}
-                                    onChange={(e) => {
-                                      const next = e.target.value as BookingStatus;
-                                      if (next === 'cancelled') {
-                                        setCancelTarget(apt);
-                                        setCancelReason('');
-                                      } else {
-                                        handleStatusChange(apt, next);
-                                      }
-                                    }}
-                                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                          {filteredAppointments.map((apt) => {
+                            const fee = getAppointmentFee(apt);
+                            const pStatus = getEffectivePaymentStatus(apt);
+                            return (
+                              <tr key={apt.appointmentId}>
+                                <td className="py-2.5 px-2.5 font-mono font-bold text-[#0B3B66] tabular-nums whitespace-nowrap">
+                                  #{String(apt.serialNumber).padStart(2, '0')}
+                                </td>
+                                <td className="py-2.5 px-2.5">
+                                  <div className="font-semibold text-[#0F2238]">{apt.patientName}</div>
+                                  <div className="text-[11px] font-mono text-slate-500">
+                                    {apt.confirmationId}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
+                                  {apt.patientPhone}
+                                </td>
+                                <td className="py-2.5 px-2.5">
+                                  <div className="font-medium text-[#0F2238]">{apt.doctorName}</div>
+                                  <div className="text-[11px] text-slate-500">{apt.sessionLabel}</div>
+                                </td>
+                                <td className="py-2.5 px-2.5 whitespace-nowrap tabular-nums">
+                                  <div>{formatShortDate(apt.appointmentDate)}</div>
+                                  <div className="text-[11px] text-slate-500">{apt.appointmentTime}</div>
+                                </td>
+                                <td className="py-2.5 px-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
+                                  {fee > 0 ? `₹${fee}` : '—'}
+                                </td>
+                                <td className="py-2.5 px-2.5 whitespace-nowrap">
+                                  <span
+                                    className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded font-mono ${
+                                      pStatus === 'paid'
+                                        ? 'bg-emerald-100 text-emerald-900'
+                                        : pStatus === 'waived'
+                                        ? 'bg-slate-100 text-slate-700'
+                                        : 'bg-amber-100 text-amber-900'
+                                    }`}
                                   >
-                                    <option value="confirmed">{statusLabel('confirmed', lang)}</option>
-                                    <option value="arrived">{statusLabel('arrived', lang)}</option>
-                                    <option value="completed">{statusLabel('completed', lang)}</option>
-                                    <option value="no_show">{statusLabel('no_show', lang)}</option>
-                                    <option value="cancelled">{statusLabel('cancelled', lang)}</option>
-                                  </select>
-                                  <button
-                                    type="button"
-                                    disabled={updatingId === apt.appointmentId || deleting}
-                                    onClick={() => {
-                                      setDeleteTarget(apt);
-                                      setDeleteReason('');
-                                    }}
-                                    aria-label={lang === 'bn' ? 'মুছে ফেলুন' : 'Delete booking'}
-                                    title={lang === 'bn' ? 'স্থায়ীভাবে মুছে ফেলুন' : 'Delete permanently'}
-                                    className="min-h-[36px] min-w-[36px] rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 inline-flex items-center justify-center disabled:opacity-50"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
+                                    {pStatus === 'paid'
+                                      ? `PAID (${(apt.paymentMode || 'cash').toUpperCase()})`
+                                      : pStatus === 'waived'
+                                      ? 'WAIVED'
+                                      : 'UNPAID'}
+                                  </span>
+                                  {apt.bookingStatus !== 'cancelled' && (
+                                    <button
+                                      type="button"
+                                      disabled={updatingId === apt.appointmentId}
+                                      onClick={() => openPaymentModal(apt)}
+                                      className="print:hidden block mt-1 text-[11px] font-semibold text-[#0B3B66] hover:underline disabled:opacity-50"
+                                    >
+                                      {pStatus === 'paid'
+                                        ? lang === 'bn'
+                                          ? 'পরিবর্তন'
+                                          : 'Edit'
+                                        : lang === 'bn'
+                                        ? 'ফি নিন'
+                                        : 'Collect Fee'}
+                                    </button>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2.5 whitespace-nowrap">
+                                  <span className="hidden print:inline font-semibold">
+                                    {statusLabel(apt.bookingStatus, lang)}
+                                  </span>
+                                  <div className="print:hidden flex items-center gap-1.5">
+                                    <select
+                                      disabled={updatingId === apt.appointmentId}
+                                      value={apt.bookingStatus}
+                                      onChange={(e) => {
+                                        const next = e.target.value as BookingStatus;
+                                        if (next === 'cancelled') {
+                                          setCancelTarget(apt);
+                                          setCancelReason('');
+                                        } else {
+                                          handleStatusChange(apt, next);
+                                        }
+                                      }}
+                                      className="min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                                    >
+                                      <option value="confirmed">{statusLabel('confirmed', lang)}</option>
+                                      <option value="arrived">{statusLabel('arrived', lang)}</option>
+                                      <option value="completed">{statusLabel('completed', lang)}</option>
+                                      <option value="no_show">{statusLabel('no_show', lang)}</option>
+                                      <option value="cancelled">{statusLabel('cancelled', lang)}</option>
+                                    </select>
+                                    <button
+                                      type="button"
+                                      disabled={updatingId === apt.appointmentId || deleting}
+                                      onClick={() => {
+                                        setDeleteTarget(apt);
+                                        setDeleteReason('');
+                                      }}
+                                      aria-label={lang === 'bn' ? 'মুছে ফেলুন' : 'Delete booking'}
+                                      title={lang === 'bn' ? 'স্থায়ীভাবে মুছে ফেলুন' : 'Delete permanently'}
+                                      className="min-h-[36px] min-w-[36px] rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 inline-flex items-center justify-center disabled:opacity-50"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -1172,6 +1633,7 @@ export function AdminDashboard({
 
           {activeTab === 'qr' && (
             <AdminQrTab
+              clinic={clinic}
               settings={settings}
               lang={lang}
               adminUid={user.uid}
@@ -1182,6 +1644,7 @@ export function AdminDashboard({
 
           {activeTab === 'schedules' && (
             <AdminSchedulesTab
+              clinic={clinic}
               doctors={doctors}
               schedules={schedules}
               holidays={holidays}
@@ -1193,14 +1656,27 @@ export function AdminDashboard({
           )}
 
           {activeTab === 'doctors' && (
-            <AdminDoctorsTab
-              clinic={clinic}
-              doctors={doctors}
-              lang={lang}
-              adminUid={user.uid}
-              adminEmail={user.email}
-              onRefresh={handleRefreshAll}
-            />
+            isLegacy || !clinic ? (
+              <AdminDoctorsTab
+                clinic={clinic}
+                doctors={doctors}
+                lang={lang}
+                adminUid={user.uid}
+                adminEmail={user.email}
+                onRefresh={handleRefreshAll}
+              />
+            ) : (
+              <TenantDoctorsManager
+                clinic={clinic}
+                lang={lang}
+                adminUid={user.uid}
+                adminEmail={user.email}
+                photoDrafts={photoDrafts}
+                onAddPhotoDrafts={onAddPhotoDrafts}
+                onRemovePhotoDraft={onRemovePhotoDraft}
+                onDoctorsChanged={handleRefreshAll}
+              />
+            )
           )}
 
           {activeTab === 'audit' && (
@@ -1330,9 +1806,140 @@ export function AdminDashboard({
         </div>
       )}
 
+      {/* Reception Fee Collection Modal */}
+      {paymentTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 no-print">
+          <div className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-5 space-y-4 shadow-xl">
+            <div>
+              <h3 className="text-base font-bold text-[#0F2238]">
+                {lang === 'bn' ? 'রিসেপশনে ফি জমা ও চেক-ইন' : 'Collect Consultation Fee'}
+              </h3>
+              <p className="text-xs text-slate-600 mt-1">
+                #{String(paymentTarget.serialNumber).padStart(2, '0')} ·{' '}
+                <strong>{paymentTarget.patientName}</strong> ({paymentTarget.patientPhone})
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {paymentTarget.doctorName} · {formatShortDate(paymentTarget.appointmentDate)} ·{' '}
+                {paymentTarget.appointmentTime}
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="collect-fee-amount"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                {lang === 'bn' ? 'ফি পরিমাণ (₹)' : 'Fee Amount (INR ₹)'}
+              </label>
+              <input
+                id="collect-fee-amount"
+                type="number"
+                min={0}
+                max={100000}
+                step="1"
+                value={paymentAmountInput}
+                onChange={(e) => setPaymentAmountInput(e.target.value)}
+                placeholder="500"
+                className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-base font-mono font-bold text-[#0F2238]"
+              />
+            </div>
+
+            <div>
+              <p className="text-xs font-semibold text-slate-700 mb-1.5">
+                {lang === 'bn' ? 'পেমেন্ট মাধ্যম' : 'Payment Mode'}
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'cash' as const, label: 'Cash', icon: Banknote },
+                    { id: 'upi' as const, label: 'UPI', icon: Smartphone },
+                    { id: 'card' as const, label: 'Card', icon: CreditCard },
+                  ]
+                ).map((mode) => {
+                  const Icon = mode.icon;
+                  const active = paymentModeInput === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => setPaymentModeInput(mode.id)}
+                      className={`min-h-[42px] px-3 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                        active
+                          ? 'bg-[#0B3B66] text-white border-[#0B3B66]'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{mode.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {paymentTarget.bookingStatus === 'confirmed' && (
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none bg-[#F4F8FC] border border-slate-200 rounded-lg px-3 py-2.5">
+                <input
+                  type="checkbox"
+                  checked={markArrivedInput}
+                  onChange={(e) => setMarkArrivedInput(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-[#0B3B66]"
+                />
+                <span>
+                  {lang === 'bn'
+                    ? 'ফি জমা নেওয়ার সাথে সাথে রোগীকে "উপস্থিত (Arrived)" চিহ্নিত করুন'
+                    : 'Auto-mark patient as Arrived (Check-In) when paid'}
+                </span>
+              </label>
+            )}
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                disabled={savingPayment}
+                onClick={() => void handleSavePayment('paid')}
+                className="w-full min-h-[46px] px-4 rounded-lg bg-[#15803D] text-white text-sm font-bold hover:bg-[#166534] inline-flex items-center justify-center gap-2 disabled:opacity-70"
+              >
+                {savingPayment && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {lang === 'bn' ? 'পরিশোধিত নিশ্চিত করুন (Confirm Paid)' : 'Confirm Paid'}
+                </span>
+              </button>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  disabled={savingPayment}
+                  onClick={() => void handleSavePayment('waived')}
+                  className="min-h-[40px] px-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {lang === 'bn' ? 'মওকুফ (Waived)' : 'Waived'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPayment}
+                  onClick={() => void handleSavePayment('unpaid')}
+                  className="min-h-[40px] px-2 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                >
+                  {lang === 'bn' ? 'বকেয়া (Unpaid)' : 'Unpaid'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPayment}
+                  onClick={() => setPaymentTarget(null)}
+                  className="min-h-[40px] px-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {lang === 'bn' ? 'বন্ধ' : 'Close'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Walk-In Booking Modal */}
       {walkInDoctor && (
         <BookingModal
+          clinic={clinic}
           doctor={walkInDoctor}
           doctors={doctors}
           onChangeDoctorId={setWalkInDoctorId}
@@ -1352,6 +1959,7 @@ export function AdminDashboard({
 
       {slipResult && (
         <AppointmentSlipModal
+          clinic={clinic}
           slip={slipResult}
           lang={lang}
           onClose={() => setSlipResult(null)}

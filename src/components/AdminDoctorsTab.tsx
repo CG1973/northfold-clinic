@@ -3,6 +3,7 @@ import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firest
 import { AlertCircle, Camera, CheckCircle2, Loader2, Plus, Power, Pencil, Trash2, X } from 'lucide-react';
 import { writeAuditLog } from '../lib/bookingService';
 import { getLegacyRootClinic } from '../lib/clinicConfig';
+import { resolveClinicCollectionPaths } from '../lib/clinicCollectionPaths';
 import { generateSafeId } from '../lib/crypto';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { DoctorPhotoImportDraft } from '../lib/saasServiceInterfaces';
@@ -33,10 +34,13 @@ const EMPTY_FORM = {
   chamberSummaryBn: '',
   displayOrder: 10,
   isActive: true,
+  consultationFee: '',
+  showFeeToPatients: false,
 };
 
 export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, onRefresh }: Props) {
   const activeClinic = clinic ?? getLegacyRootClinic();
+  const paths = resolveClinicCollectionPaths(activeClinic);
   const [editing, setEditing] = useState(false);
   const [photoImportOpen, setPhotoImportOpen] = useState(false);
   const [photoDrafts, setPhotoDrafts] = useState<DoctorPhotoImportDraft[]>([]);
@@ -87,6 +91,11 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
       chamberSummaryBn: d.chamberSummaryBn || '',
       displayOrder: d.displayOrder,
       isActive: d.isActive,
+      consultationFee:
+        typeof d.consultationFee === 'number' && d.consultationFee > 0
+          ? String(d.consultationFee)
+          : '',
+      showFeeToPatients: Boolean(d.showFeeToPatients),
     });
     setIsNew(false);
     setError(null);
@@ -102,7 +111,13 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
         ? (form.doctorId.trim() || generateSafeId('doc')).replace(/[^a-zA-Z0-9_-]/g, '-')
         : form.doctorId;
 
-      const payload = {
+      const parsedFee =
+        form.consultationFee.trim() === ''
+          ? 0
+          : Math.max(0, Math.min(100000, Number(form.consultationFee.trim()) || 0));
+
+      const payload: Record<string, unknown> = {
+        ...(paths.isLegacyRoot ? {} : { clinicId: paths.clinicId }),
         doctorId,
         name: form.name.trim().slice(0, 140),
         nameBn: (form.nameBn.trim() || form.name.trim()).slice(0, 160),
@@ -117,9 +132,11 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
         chamberSummaryBn: form.chamberSummaryBn.trim().slice(0, 280),
         displayOrder: Math.max(0, Math.min(999, Number(form.displayOrder) || 0)),
         isActive: form.isActive,
+        consultationFee: parsedFee,
+        showFeeToPatients: form.showFeeToPatients,
       };
 
-      const ref = doc(db, 'doctors', doctorId);
+      const ref = doc(db, paths.doctors, doctorId);
       const existingSnap = await getDoc(ref);
       if (!existingSnap.exists()) {
         await setDoc(ref, {
@@ -140,7 +157,8 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
         isNew ? 'ADD_DOCTOR' : 'EDIT_DOCTOR',
         'doctor',
         doctorId,
-        `${isNew ? 'Added' : 'Updated'} doctor ${payload.name} (${payload.specialty}).`
+        `${isNew ? 'Added' : 'Updated'} doctor ${String(payload.name)} (${String(payload.specialty)}), fee=INR ${parsedFee}, showFee=${form.showFeeToPatients}.`,
+        activeClinic
       );
       await onRefresh();
       setEditing(false);
@@ -148,12 +166,12 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
         type: 'success',
         message:
           lang === 'bn'
-            ? `${payload.name} — তথ্য Firestore-এ সংরক্ষিত হয়েছে।`
-            : `Saved ${payload.name} to Firestore.`,
+            ? `${String(payload.name)} — তথ্য Firestore-এ সংরক্ষিত হয়েছে।`
+            : `Saved ${String(payload.name)} to Firestore.`,
       });
     } catch (err) {
       try {
-        handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, 'doctors');
+        handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, paths.doctors);
       } catch (formatted) {
         setError(formatted instanceof Error ? formatted.message : 'Save failed.');
       }
@@ -167,10 +185,11 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
     setBanner(null);
     const nextActive = !d.isActive;
     try {
-      const ref = doc(db, 'doctors', d.doctorId);
+      const ref = doc(db, paths.doctors, d.doctorId);
       const snap = await getDoc(ref);
       if (!snap.exists()) {
         await setDoc(ref, {
+          ...(paths.isLegacyRoot ? {} : { clinicId: paths.clinicId }),
           doctorId: d.doctorId,
           name: d.name.trim().slice(0, 140),
           nameBn: (d.nameBn.trim() || d.name.trim()).slice(0, 160),
@@ -185,6 +204,8 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
           chamberSummaryBn: (d.chamberSummaryBn || '').trim().slice(0, 280),
           displayOrder: Math.max(0, Math.min(999, Number(d.displayOrder) || 0)),
           isActive: nextActive,
+          ...(typeof d.consultationFee === 'number' ? { consultationFee: d.consultationFee } : {}),
+          ...(typeof d.showFeeToPatients === 'boolean' ? { showFeeToPatients: d.showFeeToPatients } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -200,7 +221,8 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
         'TOGGLE_DOCTOR_STATUS',
         'doctor',
         d.doctorId,
-        `Set ${d.name} to ${nextActive ? 'active' : 'inactive'}.`
+        `Set ${d.name} to ${nextActive ? 'active' : 'inactive'}.`,
+        activeClinic
       );
       await onRefresh();
       setBanner({
@@ -213,7 +235,7 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
     } catch (err) {
       let msg = err instanceof Error ? err.message : 'Failed to update doctor status.';
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `doctors/${d.doctorId}`);
+        handleFirestoreError(err, OperationType.UPDATE, `${paths.doctors}/${d.doctorId}`);
       } catch (formatted) {
         if (formatted instanceof Error) msg = formatted.message;
       }
@@ -380,6 +402,32 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
                 {d.attachedHospital && (
                   <p className="text-xs text-slate-500 mt-1">{d.attachedHospital}</p>
                 )}
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  {typeof d.consultationFee === 'number' && d.consultationFee > 0 ? (
+                    <span className="font-semibold text-[#0B3B66] bg-[#F0F6FC] border border-[#CFE0F2] px-2 py-0.5 rounded tabular-nums">
+                      {lang === 'bn' ? `ফি: ₹${d.consultationFee}` : `Fee: ₹${d.consultationFee}`}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">
+                      {lang === 'bn' ? 'ফি সেট করা হয়নি' : 'Fee not set'}
+                    </span>
+                  )}
+                  {typeof d.consultationFee === 'number' && d.consultationFee > 0 && (
+                    <span
+                      className={`text-[11px] font-medium ${
+                        d.showFeeToPatients ? 'text-[#15803D]' : 'text-amber-700'
+                      }`}
+                    >
+                      {d.showFeeToPatients
+                        ? lang === 'bn'
+                          ? 'রোগীরা দেখতে পাবে'
+                          : 'Visible to patients'
+                        : lang === 'bn'
+                        ? 'রোগীদের কাছে গোপন'
+                        : 'Hidden from patients'}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center gap-2 pt-3 border-t border-slate-100">
@@ -535,6 +583,36 @@ export function AdminDoctorsTab({ clinic, doctors, lang, adminUid, adminEmail, o
                   onChange={(e) => setForm({ ...form, professionalDetails: e.target.value })}
                   className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'ডাক্তারের ফি (₹ টাকা)' : 'Consultation Fee (₹ INR)'}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  step="1"
+                  value={form.consultationFee}
+                  onChange={(e) => setForm({ ...form, consultationFee: e.target.value })}
+                  placeholder={lang === 'bn' ? 'যেমন: 500' : 'e.g. 500'}
+                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm tabular-nums"
+                />
+              </div>
+              <div className="flex items-end">
+                <label className="inline-flex items-center gap-2 min-h-[42px] text-xs font-semibold text-[#0F2238] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.showFeeToPatients}
+                    onChange={(e) => setForm({ ...form, showFeeToPatients: e.target.checked })}
+                    className="w-4 h-4 accent-[#0B3B66]"
+                  />
+                  <span>
+                    {lang === 'bn'
+                      ? 'বুকিংয়ে রোগীদের ফি দেখান'
+                      : 'Show fee to patients during booking'}
+                  </span>
+                </label>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   onAuthStateChanged,
   sendPasswordResetEmail,
@@ -7,12 +7,12 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
+import { collection, doc, getDoc, getDocs, limit, query } from 'firebase/firestore';
 import {
   AlertCircle,
   CheckCircle2,
   Loader2,
   Lock,
-  LogOut,
   ShieldCheck,
 } from 'lucide-react';
 import {
@@ -26,10 +26,20 @@ import {
   resolveFirebaseSessionRole,
   validatePasswordResetInput,
 } from '../lib/authRoleService';
+import { resolveClinicCollectionPaths } from '../lib/clinicCollectionPaths';
 import { auth, db, googleProvider } from '../lib/firebase';
 import type { DoctorPhotoImportDraft } from '../lib/saasServiceInterfaces';
-import type { AuthorizedSessionRole, Clinic, Language } from '../types';
-import { TenantDoctorsManager } from './TenantDoctorsManager';
+import type {
+  AuthorizedSessionRole,
+  Clinic,
+  ClinicSettings,
+  DailySlot,
+  Doctor,
+  Holiday,
+  Language,
+  Schedule,
+} from '../types';
+import { AdminDashboard } from './AdminDashboard';
 
 interface Props {
   clinic: Clinic;
@@ -72,8 +82,50 @@ export function ClinicAdminPortal({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [doctors, setDoctors] = useState<Doctor[]>([]);
+  const [schedules, setSchedules] = useState<Schedule[]>([]);
+  const [slotsById, setSlotsById] = useState<Record<string, DailySlot>>({});
+  const [holidays, setHolidays] = useState<Holiday[]>([]);
+  const [settings, setSettings] = useState<ClinicSettings | null>(null);
+  const [tenantDataLoaded, setTenantDataLoaded] = useState(false);
+
   const clinicName = lang === 'bn' && clinic.nameBn ? clinic.nameBn : clinic.name;
   const clinicScopedDrafts = photoDrafts.filter((d) => d.clinicId === clinic.clinicId);
+
+  const loadTenantAdminData = useCallback(async () => {
+    const paths = resolveClinicCollectionPaths(clinic);
+    try {
+      const [docSnap, schedSnap, slotSnap, holidaySnap, settingsSnap] = await Promise.all([
+        getDocs(query(collection(db, paths.doctors), limit(150))),
+        getDocs(query(collection(db, paths.schedules), limit(250))),
+        getDocs(query(collection(db, paths.dailySlots), limit(300))),
+        getDocs(query(collection(db, paths.holidays), limit(150))),
+        getDoc(doc(db, paths.settings, paths.settingsDocId)),
+      ]);
+
+      const loadedDocs = docSnap.docs
+        .map((d) => d.data() as Doctor)
+        .sort(
+          (a, b) =>
+            (a.displayOrder ?? 999) - (b.displayOrder ?? 999) ||
+            a.name.localeCompare(b.name)
+        );
+      setDoctors(loadedDocs);
+      setSchedules(schedSnap.docs.map((d) => d.data() as Schedule));
+      const map: Record<string, DailySlot> = {};
+      for (const sDoc of slotSnap.docs) {
+        const sData = sDoc.data() as DailySlot;
+        map[sData.slotId] = sData;
+      }
+      setSlotsById(map);
+      setHolidays(holidaySnap.docs.map((d) => d.data() as Holiday));
+      setSettings(settingsSnap.exists() ? (settingsSnap.data() as ClinicSettings) : null);
+    } catch (err) {
+      console.error(`Failed loading tenant admin data for ${clinic.clinicId}:`, err);
+    } finally {
+      setTenantDataLoaded(true);
+    }
+  }, [clinic]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
@@ -81,6 +133,7 @@ export function ClinicAdminPortal({
       setAuthReady(true);
       if (!currentUser) {
         setSessionRole(EMPTY_SESSION_ROLE);
+        setTenantDataLoaded(false);
         return;
       }
       setRoleLoading(true);
@@ -95,6 +148,11 @@ export function ClinicAdminPortal({
   }, [clinic.clinicId]);
 
   const authorizedForThisClinic = canAccessClinic(sessionRole, clinic.clinicId);
+
+  useEffect(() => {
+    if (!user || !authorizedForThisClinic) return;
+    void loadTenantAdminData();
+  }, [user, authorizedForThisClinic, loadTenantAdminData]);
 
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
@@ -163,6 +221,44 @@ export function ClinicAdminPortal({
     }
   }
 
+  if (authReady && !roleLoading && user && authorizedForThisClinic) {
+    if (!tenantDataLoaded) {
+      return (
+        <div className="min-h-screen bg-[var(--clinic-surface,#F4F8FC)] flex items-center justify-center p-6">
+          <div className="flex items-center gap-2.5 text-sm font-medium text-slate-700">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>
+              {lang === 'bn'
+                ? `${clinicName} ড্যাশবোর্ড লোড হচ্ছে...`
+                : `Loading ${clinicName} dashboard...`}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <AdminDashboard
+        clinic={clinic}
+        user={user}
+        doctors={doctors}
+        schedules={schedules}
+        slotsById={slotsById}
+        holidays={holidays}
+        settings={settings}
+        lang={lang}
+        onToggleLang={onToggleLang}
+        onLoggedOut={() => {
+          void signOut(auth);
+        }}
+        onRefreshPublic={loadTenantAdminData}
+        photoDrafts={clinicScopedDrafts}
+        onAddPhotoDrafts={onAddPhotoDrafts}
+        onRemovePhotoDraft={onRemovePhotoDraft}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[var(--clinic-surface,#F4F8FC)] flex flex-col">
       <header className="bg-[var(--clinic-primary,#0B3B66)] text-white px-4 sm:px-6 h-16 flex items-center justify-between">
@@ -197,43 +293,6 @@ export function ClinicAdminPortal({
           <div className="flex items-center gap-2.5 text-sm font-medium text-slate-700">
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>Checking clinic authorization...</span>
-          </div>
-        ) : user && authorizedForThisClinic ? (
-          <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
-            <div className="px-6 py-5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4" />
-                  Authorized ({sessionRole.role === 'master_admin' ? 'Master Admin' : 'Clinic Admin'})
-                </p>
-                <h1 className="text-xl font-bold text-[#0F2238] mt-1">{clinicName}</h1>
-                <p className="text-xs text-slate-600 font-mono mt-0.5">
-                  clinicId: {clinic.clinicId} · {user.email}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => signOut(auth)}
-                  className="min-h-[40px] px-4 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-1.5"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="p-6">
-              <TenantDoctorsManager
-                clinic={clinic}
-                lang={lang}
-                adminUid={user.uid}
-                adminEmail={user.email}
-                photoDrafts={clinicScopedDrafts}
-                onAddPhotoDrafts={onAddPhotoDrafts}
-                onRemovePhotoDraft={onRemovePhotoDraft}
-              />
-            </div>
           </div>
         ) : user && !authorizedForThisClinic ? (
           <div className="w-full max-w-md bg-white border border-red-200 rounded-2xl p-6 text-center space-y-4">

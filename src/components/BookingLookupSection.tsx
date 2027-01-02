@@ -1,26 +1,40 @@
 import { useState, type FormEvent } from 'react';
 import { AlertCircle, Loader2, Search } from 'lucide-react';
 import { lookupBookingByCredentials, type BookingError } from '../lib/bookingService';
+import { isLegacySurakshaClinic } from '../lib/clinicConfig';
+import { normalizeBookingPrefix } from '../lib/crypto';
 import { t } from '../lib/i18n';
-import type { BookingLookupReceipt, Language } from '../types';
+import type { BookingLookupReceipt, Clinic, Language } from '../types';
 
 interface Props {
+  clinic?: Clinic;
   lang: Language;
   onFound: (receipt: BookingLookupReceipt) => void;
 }
 
-export function BookingLookupSection({ lang, onFound }: Props) {
+export function BookingLookupSection({ clinic, lang, onFound }: Props) {
   const [confirmationId, setConfirmationId] = useState('');
   const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isLegacy = !clinic || isLegacySurakshaClinic(clinic);
+  const prefix =
+    !isLegacy && clinic?.bookingPrefix
+      ? normalizeBookingPrefix(clinic.bookingPrefix)
+      : 'SRK';
+  const heading = isLegacy
+    ? t('lookupTitle', lang)
+    : lang === 'bn'
+    ? 'আপনার বুকিং খুঁজুন'
+    : 'Find Your Appointment';
 
   async function handleLookup(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      const receipt = await lookupBookingByCredentials(confirmationId, phone);
+      const receipt = await lookupBookingByCredentials(confirmationId, phone, clinic);
       if (!receipt) {
         setError(
           lang === 'bn'
@@ -45,7 +59,7 @@ export function BookingLookupSection({ lang, onFound }: Props) {
   return (
     <section id="lookup" className="bg-white border border-slate-200 rounded-xl p-5 sm:p-8">
       <div className="max-w-2xl">
-        <h2 className="text-xl sm:text-2xl font-bold text-[#0F2238]">{t('lookupTitle', lang)}</h2>
+        <h2 className="text-xl sm:text-2xl font-bold text-[#0F2238]">{heading}</h2>
         <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">{t('lookupSubtitle', lang)}</p>
       </div>
 
@@ -60,7 +74,7 @@ export function BookingLookupSection({ lang, onFound }: Props) {
             required
             value={confirmationId}
             onChange={(e) => setConfirmationId(e.target.value.toUpperCase())}
-            placeholder="SRK-261228-ABC123"
+            placeholder={`${prefix}-261228-ABC123`}
             className="w-full min-h-[44px] px-3.5 rounded-lg border border-slate-300 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-[#0B3B66]"
           />
         </div>

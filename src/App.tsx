@@ -60,6 +60,8 @@ function AppInner({ route, navigate }: AppInnerProps) {
   const [settings, setSettings] = useState<ClinicSettings | null>(null);
   const [tenantDoctors, setTenantDoctors] = useState<Doctor[]>([]);
   const [tenantSchedules, setTenantSchedules] = useState<Schedule[]>([]);
+  const [tenantSlotsById, setTenantSlotsById] = useState<Record<string, DailySlot>>({});
+  const [tenantHolidays, setTenantHolidays] = useState<Holiday[]>([]);
   const [photoDraftsByClinic, setPhotoDraftsByClinic] = useState<
     Record<string, DoctorPhotoImportDraft[]>
   >({});
@@ -228,40 +230,60 @@ function AppInner({ route, navigate }: AppInnerProps) {
     return tenant.clinic;
   }, [tenant.clinic, tenantMatchesRoute, settings]);
 
-  // Strictly isolated public doctor/schedule loader for non-legacy tenant clinics (e.g. /c/suniti).
+  // Strictly isolated public doctor/schedule/slot/holiday loader for non-legacy tenant clinics (e.g. /suniti).
   // NEVER touches root Suraksha collections or INITIAL_DOCTORS.
+  const loadTenantPublicData = useCallback(async () => {
+    if (!activeClinic || isLegacySurakshaClinic(activeClinic)) {
+      setTenantDoctors([]);
+      setTenantSchedules([]);
+      setTenantSlotsById({});
+      setTenantHolidays([]);
+      return;
+    }
+    const clinicId = activeClinic.clinicId;
+    try {
+      const [docSnap, schedSnap, slotSnap, holidaySnap] = await Promise.all([
+        getDocs(query(collection(db, 'clinics', clinicId, 'doctors'), limit(150))),
+        getDocs(query(collection(db, 'clinics', clinicId, 'schedules'), limit(250))),
+        getDocs(query(collection(db, 'clinics', clinicId, 'daily_slots'), limit(300))),
+        getDocs(query(collection(db, 'clinics', clinicId, 'holidays'), limit(150))),
+      ]);
+      const loadedDocs = docSnap.docs
+        .map((d) => d.data() as Doctor)
+        .sort(
+          (a, b) =>
+            (a.displayOrder ?? 999) - (b.displayOrder ?? 999) ||
+            a.name.localeCompare(b.name)
+        );
+      setTenantDoctors(loadedDocs);
+      setTenantSchedules(schedSnap.docs.map((d) => d.data() as Schedule));
+      const slotMap: Record<string, DailySlot> = {};
+      for (const sDoc of slotSnap.docs) {
+        const sData = sDoc.data() as DailySlot;
+        slotMap[sData.slotId] = sData;
+      }
+      setTenantSlotsById(slotMap);
+      setTenantHolidays(holidaySnap.docs.map((d) => d.data() as Holiday));
+    } catch (err) {
+      console.error(`Failed loading tenant clinic data for ${clinicId}:`, err);
+      setTenantDoctors([]);
+      setTenantSchedules([]);
+      setTenantSlotsById({});
+      setTenantHolidays([]);
+    }
+  }, [activeClinic]);
+
   useEffect(() => {
     if (!activeClinic || isLegacySurakshaClinic(activeClinic)) {
       setTenantDoctors([]);
       setTenantSchedules([]);
+      setTenantSlotsById({});
+      setTenantHolidays([]);
       return;
     }
     if (route.view !== 'patient' && route.view !== 'doctor') return;
-    let cancelled = false;
-    const clinicId = activeClinic.clinicId;
-    Promise.all([
-      getDocs(query(collection(db, 'clinics', clinicId, 'doctors'), limit(100))),
-      getDocs(query(collection(db, 'clinics', clinicId, 'schedules'), limit(200))),
-    ])
-      .then(([docSnap, schedSnap]) => {
-        if (cancelled) return;
-        const loadedDocs = docSnap.docs
-          .map((d) => d.data() as Doctor)
-          .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999) || a.name.localeCompare(b.name));
-        setTenantDoctors(loadedDocs);
-        setTenantSchedules(schedSnap.docs.map((d) => d.data() as Schedule));
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          console.error(`Failed loading tenant clinic data for ${clinicId}:`, err);
-          setTenantDoctors([]);
-          setTenantSchedules([]);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeClinic, route.view]);
+    void loadTenantPublicData();
+  }, [activeClinic, route.view, loadTenantPublicData]);
 
   // Dedicated Master Admin Authentication Portal (`/master`)
   if (route.view === 'master-placeholder') {
@@ -444,7 +466,7 @@ function AppInner({ route, navigate }: AppInnerProps) {
   if (route.view === 'doctor') {
     const selectedDoctor = isLegacyTenantReady
       ? mergedDoctors.find((d) => d.doctorId === route.doctorId)
-      : undefined;
+      : tenantDoctors.find((d) => d.doctorId === route.doctorId);
 
     if (!selectedDoctor) {
       return (
@@ -466,10 +488,11 @@ function AppInner({ route, navigate }: AppInnerProps) {
 
     return (
       <DoctorBookingPage
+        clinic={activeClinic}
         doctor={selectedDoctor}
-        schedules={mergedSchedules}
-        slotsById={slotsById}
-        holidays={holidays}
+        schedules={isLegacyTenantReady ? mergedSchedules : tenantSchedules}
+        slotsById={isLegacyTenantReady ? slotsById : tenantSlotsById}
+        holidays={isLegacyTenantReady ? holidays : tenantHolidays}
         lang={lang}
         onToggleLang={toggleLang}
         onBack={() =>
@@ -478,7 +501,7 @@ function AppInner({ route, navigate }: AppInnerProps) {
             clinicSlug: route.clinicSlug,
           })
         }
-        onBookingCompleted={loadPublicClinicData}
+        onBookingCompleted={isLegacyTenantReady ? loadPublicClinicData : loadTenantPublicData}
       />
     );
   }
@@ -488,8 +511,8 @@ function AppInner({ route, navigate }: AppInnerProps) {
       clinic={activeClinic}
       doctors={isLegacyTenantReady ? mergedDoctors : tenantDoctors}
       schedules={isLegacyTenantReady ? mergedSchedules : tenantSchedules}
-      slotsById={isLegacyTenantReady ? slotsById : {}}
-      holidays={isLegacyTenantReady ? holidays : []}
+      slotsById={isLegacyTenantReady ? slotsById : tenantSlotsById}
+      holidays={isLegacyTenantReady ? holidays : tenantHolidays}
       lang={lang}
       onToggleLang={toggleLang}
       photoDrafts={photoDraftsByClinic[activeClinic.clinicId] || []}

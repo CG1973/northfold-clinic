@@ -14,12 +14,14 @@ import {
   getUpcomingSessionDatesView,
   type BookingError,
 } from '../lib/bookingService';
+import { isLegacySurakshaClinic } from '../lib/clinicConfig';
 import { CLINIC_INFO } from '../lib/clinicData';
 import { formatReadableDate, formatWeekdays, isValidIndianPhone } from '../lib/dateUtils';
 import { statusLabel, t } from '../lib/i18n';
 import { downloadAppointmentSlipPdf } from '../lib/pdfService';
 import type {
   BookingResult,
+  Clinic,
   DailySlot,
   Doctor,
   Holiday,
@@ -29,6 +31,7 @@ import type {
 } from '../types';
 
 interface Props {
+  clinic?: Clinic;
   doctor: Doctor;
   schedules: Schedule[];
   slotsById: Record<string, DailySlot>;
@@ -40,6 +43,7 @@ interface Props {
 }
 
 export function DoctorBookingPage({
+  clinic,
   doctor,
   schedules,
   slotsById,
@@ -49,6 +53,28 @@ export function DoctorBookingPage({
   onBack,
   onBookingCompleted,
 }: Props) {
+  const isLegacy = !clinic || isLegacySurakshaClinic(clinic);
+  const clinicTitle = isLegacy
+    ? lang === 'bn'
+      ? CLINIC_INFO.clinicNameBn
+      : CLINIC_INFO.clinicName
+    : lang === 'bn' && clinic?.nameBn
+    ? clinic.nameBn
+    : clinic?.name || '';
+  const clinicAddress = isLegacy
+    ? lang === 'bn'
+      ? CLINIC_INFO.addressBn
+      : CLINIC_INFO.address
+    : lang === 'bn' && clinic?.addressBn
+    ? clinic.addressBn
+    : clinic?.address || '';
+  const apptPhone = isLegacy ? CLINIC_INFO.appointmentPhone : clinic?.phone || '';
+  const medPhone = isLegacy ? CLINIC_INFO.medicinePhone : clinic?.medicinePhone || '';
+  const showDoctorFee =
+    Boolean(doctor.showFeeToPatients) &&
+    typeof doctor.consultationFee === 'number' &&
+    doctor.consultationFee > 0;
+
   const doctorSchedules = useMemo(
     () =>
       schedules
@@ -123,6 +149,7 @@ export function DoctorBookingPage({
     setSubmitting(true);
     try {
       const result = await bookAppointmentAtomic({
+        clinic,
         doctor,
         schedule: activeSchedule,
         patientName,
@@ -196,16 +223,20 @@ export function DoctorBookingPage({
 
             <div className="p-6 space-y-6">
               <div className="border-b border-slate-200 pb-4">
-                <h2 className="text-lg font-bold text-[#0B3B66]">
-                  {lang === 'bn' ? CLINIC_INFO.clinicNameBn : CLINIC_INFO.clinicName}
-                </h2>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  {lang === 'bn' ? CLINIC_INFO.addressBn : CLINIC_INFO.address}
-                </p>
-                <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
-                  {t('appointmentContact', lang)}: {CLINIC_INFO.appointmentPhone} ·{' '}
-                  {t('medicineContact', lang)}: {CLINIC_INFO.medicinePhone}
-                </p>
+                <h2 className="text-lg font-bold text-[#0B3B66]">{clinicTitle}</h2>
+                {clinicAddress && (
+                  <p className="text-xs text-slate-600 mt-0.5">{clinicAddress}</p>
+                )}
+                {(apptPhone || medPhone) && (
+                  <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                    {[
+                      apptPhone ? `${t('appointmentContact', lang)}: ${apptPhone}` : '',
+                      medPhone ? `${t('medicineContact', lang)}: ${medPhone}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl bg-[#F4F8FC] border border-[#CFE0F2] p-5">
@@ -268,6 +299,21 @@ export function DoctorBookingPage({
                     {statusLabel(confirmedSlip.bookingStatus, lang)}
                   </dd>
                 </div>
+                {confirmedSlip.showFeeToPatients &&
+                  typeof confirmedSlip.feeAmount === 'number' &&
+                  confirmedSlip.feeAmount > 0 && (
+                    <div className="py-3 flex justify-between gap-4">
+                      <dt className="text-slate-600">
+                        {lang === 'bn' ? 'ভিজিট ফি' : 'Consultation Fee'}
+                      </dt>
+                      <dd className="font-semibold text-[#0B3B66] text-right font-mono tabular-nums">
+                        ₹{confirmedSlip.feeAmount}{' '}
+                        <span className="text-xs font-sans font-normal text-slate-600">
+                          {lang === 'bn' ? '(রিসেপশনে জমা দেবেন)' : '(Pay at clinic reception)'}
+                        </span>
+                      </dd>
+                    </div>
+                  )}
               </dl>
 
               <p className="text-xs text-slate-600 pt-3 border-t border-slate-200 leading-relaxed">
@@ -279,7 +325,7 @@ export function DoctorBookingPage({
               <div className="flex flex-col sm:flex-row gap-3 pt-2 no-print">
                 <button
                   type="button"
-                  onClick={() => downloadAppointmentSlipPdf(confirmedSlip)}
+                  onClick={() => downloadAppointmentSlipPdf(confirmedSlip, clinic)}
                   className="flex-1 min-h-[46px] px-5 rounded-lg bg-[#0B3B66] text-white text-sm font-semibold hover:bg-[#0E4D85] inline-flex items-center justify-center gap-2 whitespace-nowrap"
                 >
                   <Download className="w-4 h-4 shrink-0" />
@@ -332,6 +378,15 @@ export function DoctorBookingPage({
                   {lang === 'bn' && doctor.attachedHospitalBn
                     ? doctor.attachedHospitalBn
                     : doctor.attachedHospital}
+                </p>
+              )}
+              {showDoctorFee && (
+                <p className="mt-3 inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#15803D] bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5 font-mono tabular-nums">
+                  <span>
+                    {lang === 'bn'
+                      ? `ভিজিট ফি: ₹${doctor.consultationFee} (রিসেপশনে জমা দেবেন)`
+                      : `Consultation Fee: ₹${doctor.consultationFee} (Pay at clinic reception)`}
+                  </span>
                 </p>
               )}
             </section>
@@ -520,7 +575,11 @@ export function DoctorBookingPage({
                 </div>
 
                 {/* Read-only booking summary */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-[#F4F8FC] border border-[#CFE0F2] rounded-lg p-3.5 text-xs">
+                <div
+                  className={`grid grid-cols-1 ${
+                    showDoctorFee ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+                  } gap-3 bg-[#F4F8FC] border border-[#CFE0F2] rounded-lg p-3.5 text-xs`}
+                >
                   <div>
                     <p className="text-slate-600">{lang === 'bn' ? 'ডাক্তার' : 'Doctor'}</p>
                     <p className="font-bold text-[#0F2238] mt-0.5">
@@ -541,6 +600,16 @@ export function DoctorBookingPage({
                         : activeSchedule.displayTime}
                     </p>
                   </div>
+                  {showDoctorFee && (
+                    <div>
+                      <p className="text-slate-600">
+                        {lang === 'bn' ? 'ভিজিট ফি' : 'Consultation Fee'}
+                      </p>
+                      <p className="font-bold text-[#15803D] font-mono tabular-nums mt-0.5">
+                        ₹{doctor.consultationFee}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <form onSubmit={handleConfirmBooking} className="space-y-4">

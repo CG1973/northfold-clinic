@@ -41,6 +41,8 @@ import type {
   DailySlot,
   Doctor,
   Holiday,
+  PatientPaymentMode,
+  PatientPaymentStatus,
   ResolvedNextSession,
   Schedule,
   UpcomingDateRow,
@@ -295,7 +297,7 @@ export interface BuildBookingPayloadsInput {
   confirmationId: string;
   patientName: string;
   patientPhone: string;
-  doctor: Pick<Doctor, 'doctorId' | 'name' | 'specialty'>;
+  doctor: Pick<Doctor, 'doctorId' | 'name' | 'specialty' | 'consultationFee' | 'showFeeToPatients'>;
   schedule: Pick<Schedule, 'sessionId' | 'label' | 'displayTime'>;
   selectedDate: string;
   slotId: string;
@@ -379,6 +381,16 @@ export function buildBookingDocumentPayloads(
   };
   if (noteTrimmed) {
     appointmentPayload.notes = noteTrimmed;
+  }
+  const doctorFee =
+    typeof input.doctor.consultationFee === 'number' &&
+    Number.isFinite(input.doctor.consultationFee) &&
+    input.doctor.consultationFee > 0
+      ? Math.min(100000, Math.round(input.doctor.consultationFee * 100) / 100)
+      : 0;
+  if (doctorFee > 0) {
+    appointmentPayload.feeAmount = doctorFee;
+    appointmentPayload.paymentStatus = 'unpaid';
   }
 
   const lookupPayload: Record<string, unknown> = {
@@ -657,6 +669,14 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
         bookingStatus: 'confirmed',
         bookingSource: input.bookingSource,
         verifyToken,
+        ...(typeof input.doctor.consultationFee === 'number' &&
+        Number.isFinite(input.doctor.consultationFee) &&
+        input.doctor.consultationFee > 0
+          ? {
+              feeAmount: Math.min(100000, Math.round(input.doctor.consultationFee * 100) / 100),
+              showFeeToPatients: Boolean(input.doctor.showFeeToPatients),
+            }
+          : {}),
       };
     });
   } catch (err) {
@@ -824,6 +844,100 @@ export async function updateAppointmentStatusAtomic(
   }
 }
 
+export interface UpdateAppointmentPaymentInput {
+  paymentStatus: PatientPaymentStatus;
+  paymentMode?: PatientPaymentMode;
+  feeAmount: number;
+  markArrivedIfConfirmed?: boolean;
+}
+
+/**
+ * Reception fee collection update: records paid/unpaid/waived status, editable fee amount,
+ * payment mode (cash/upi/card), server paidAt timestamp, and collector UID.
+ * Optionally checks in a confirmed patient to `arrived` in the same atomic batch.
+ */
+export async function updateAppointmentPaymentAtomic(
+  appointment: Appointment,
+  input: UpdateAppointmentPaymentInput,
+  actorUid: string,
+  actorEmail: string | null | undefined,
+  clinic?: ClinicBookingTarget
+): Promise<void> {
+  const paths = resolveClinicCollectionPaths(clinic);
+  const safeAmount = Number.isFinite(input.feeAmount)
+    ? Math.max(0, Math.min(100000, Math.round(input.feeAmount * 100) / 100))
+    : 0;
+
+  const batch = writeBatch(db);
+  const aptRef = doc(db, paths.appointments, appointment.appointmentId);
+  const shouldMarkArrived =
+    Boolean(input.markArrivedIfConfirmed) &&
+    input.paymentStatus === 'paid' &&
+    appointment.bookingStatus === 'confirmed';
+
+  const aptPatch: Record<string, unknown> = {
+    feeAmount: safeAmount,
+    paymentStatus: input.paymentStatus,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.paymentStatus === 'paid') {
+    aptPatch.paymentMode = input.paymentMode || 'cash';
+    aptPatch.paidAt = serverTimestamp();
+    aptPatch.collectedByUid = actorUid;
+  } else {
+    aptPatch.paidAt = null;
+    aptPatch.collectedByUid = '';
+    if (input.paymentMode) {
+      aptPatch.paymentMode = input.paymentMode;
+    }
+  }
+
+  if (shouldMarkArrived) {
+    aptPatch.bookingStatus = 'arrived';
+  }
+
+  batch.update(aptRef, aptPatch);
+
+  if (shouldMarkArrived) {
+    batch.update(doc(db, paths.bookingLookups, appointment.lookupHash), {
+      bookingStatus: 'arrived',
+      updatedAt: serverTimestamp(),
+    });
+    if (appointment.verifyHash) {
+      batch.update(doc(db, paths.bookingVerifications, appointment.verifyHash), {
+        bookingStatus: 'arrived',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const logId = generateSafeId('log');
+  const modeNote =
+    input.paymentStatus === 'paid' ? ` via ${(input.paymentMode || 'cash').toUpperCase()}` : '';
+  const arrivedNote = shouldMarkArrived ? ' (auto-marked Arrived)' : '';
+  batch.set(doc(db, paths.auditLogs, logId), {
+    ...(paths.isLegacyRoot ? {} : { clinicId: paths.clinicId }),
+    logId,
+    actorUid,
+    actorEmail: actorEmail || '',
+    action: input.paymentStatus === 'paid' ? 'COLLECT_FEE' : 'UPDATE_PAYMENT_STATUS',
+    targetType: 'appointment',
+    targetId: appointment.appointmentId,
+    summary: `Serial #${appointment.serialNumber} (${appointment.patientName}): payment ${input.paymentStatus.toUpperCase()} INR ${safeAmount}${modeNote}${arrivedNote}.`.slice(
+      0,
+      360
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `${paths.appointments}/${appointment.appointmentId}`);
+  }
+}
+
 /**
  * Atomically deletes a single booking record (appointment, lookup receipt, verification record,
  * and duplicate-prevention lock) and writes an immutable audit log entry.
@@ -947,6 +1061,7 @@ export async function initializeClinicDirectory(
 }
 
 export interface SaveScheduleInput {
+  clinic?: ClinicBookingTarget;
   sessionId: string;
   doctorId: string;
   label: string;
@@ -966,10 +1081,13 @@ export interface SaveScheduleInput {
 /**
  * Saves optional schedule edits (Open/Closed or optional maxCapacity) to Firestore
  * and syncs future daily_slots while preserving bookedCount and lastSerial.
+ * Strictly isolated per clinic (`schedules` for legacy Suraksha, `clinics/{clinicId}/schedules` for tenants).
  */
 export async function saveScheduleAndSyncFutureSlots(
   input: SaveScheduleInput
 ): Promise<{ syncedSlots: number }> {
+  const paths = resolveClinicCollectionPaths(input.clinic);
+  const isTenant = !paths.isLegacyRoot;
   const cleanCapacity = Math.max(0, Math.min(1000, Math.floor(input.maxCapacity)));
   const cleanWeekdays = Array.from(new Set(input.weekdays.filter((d) => d >= 1 && d <= 6))).sort(
     (a, b) => a - b
@@ -979,10 +1097,11 @@ export async function saveScheduleAndSyncFutureSlots(
   }
 
   const batch = writeBatch(db);
-  const schedRef = doc(db, 'schedules', input.sessionId);
+  const schedRef = doc(db, paths.schedules, input.sessionId);
   const existingSchedSnap = await getDoc(schedRef);
 
-  const scheduleDocPayload = {
+  const scheduleDocPayload: Record<string, unknown> = {
+    ...(isTenant ? { clinicId: paths.clinicId } : {}),
     sessionId: input.sessionId,
     doctorId: input.doctorId,
     label: input.label.trim().slice(0, 100),
@@ -1011,7 +1130,7 @@ export async function saveScheduleAndSyncFutureSlots(
   }
 
   const todayStr = getTodayIST();
-  const slotsSnap = await getDocs(collection(db, 'daily_slots'));
+  const slotsSnap = await getDocs(collection(db, paths.dailySlots));
   let syncedSlots = 0;
 
   for (const sDoc of slotsSnap.docs) {
@@ -1022,7 +1141,7 @@ export async function saveScheduleAndSyncFutureSlots(
       slot.appointmentDate >= todayStr
     ) {
       const safeCap = cleanCapacity === 0 ? 0 : Math.max(cleanCapacity, slot.bookedCount);
-      batch.update(doc(db, 'daily_slots', slot.slotId), {
+      batch.update(doc(db, paths.dailySlots, slot.slotId), {
         maxCapacity: safeCap,
         isOpen: input.isEnabled,
         updatedAt: serverTimestamp(),
@@ -1032,14 +1151,15 @@ export async function saveScheduleAndSyncFutureSlots(
   }
 
   const logId = generateSafeId('log');
-  batch.set(doc(db, 'audit_logs', logId), {
+  batch.set(doc(db, paths.auditLogs, logId), {
+    ...(isTenant ? { clinicId: paths.clinicId } : {}),
     logId,
     actorUid: input.actorUid,
     actorEmail: input.actorEmail || '',
     action: 'UPDATE_SCHEDULE',
     targetType: 'schedule',
     targetId: input.sessionId,
-    summary: `Saved ${scheduleDocPayload.label}: maxCapacity=${cleanCapacity === 0 ? 'unlimited' : cleanCapacity}, open=${input.isEnabled}. Synced ${syncedSlots} future slot(s).`,
+    summary: `Saved ${String(scheduleDocPayload.label)}: maxCapacity=${cleanCapacity === 0 ? 'unlimited' : cleanCapacity}, open=${input.isEnabled}. Synced ${syncedSlots} future slot(s).`,
     createdAt: serverTimestamp(),
   });
 
@@ -1047,6 +1167,6 @@ export async function saveScheduleAndSyncFutureSlots(
     await batch.commit();
     return { syncedSlots };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `schedules/${input.sessionId}`);
+    handleFirestoreError(err, OperationType.WRITE, `${paths.schedules}/${input.sessionId}`);
   }
 }

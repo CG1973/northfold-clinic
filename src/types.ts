@@ -8,6 +8,10 @@ export type BookingStatus = 'confirmed' | 'arrived' | 'completed' | 'cancelled' 
 
 export type BookingSource = 'online' | 'walk-in';
 
+export type PatientPaymentStatus = 'unpaid' | 'paid' | 'waived';
+
+export type PatientPaymentMode = 'cash' | 'upi' | 'card';
+
 export interface Doctor {
   clinicId?: string;
   doctorId: string;
@@ -22,6 +26,8 @@ export interface Doctor {
   attachedHospitalBn?: string;
   chamberSummary?: string;
   chamberSummaryBn?: string;
+  consultationFee?: number;
+  showFeeToPatients?: boolean;
   displayOrder: number;
   isActive: boolean;
   createdAt?: Timestamp;
@@ -83,6 +89,11 @@ export interface Appointment {
   lockHash: string;
   verifyHash?: string;
   notes?: string;
+  feeAmount?: number;
+  paymentStatus?: PatientPaymentStatus;
+  paymentMode?: PatientPaymentMode;
+  paidAt?: Timestamp | null;
+  collectedByUid?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -197,6 +208,8 @@ export interface BookingResult {
   bookingSource: BookingSource;
   verifyToken?: string;
   rolledOverFromDate?: string | null;
+  feeAmount?: number;
+  showFeeToPatients?: boolean;
 }
 
 export type DateSlotAvailability = 'available' | 'full' | 'locked_earlier' | 'unconfigured' | 'closed';

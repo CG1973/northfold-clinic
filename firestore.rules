@@ -261,7 +261,8 @@ service cloud.firestore {
           'doctorId', 'name', 'nameBn', 'specialty', 'specialtyBn',
           'qualifications', 'professionalDetails', 'professionalDetailsBn',
           'attachedHospital', 'attachedHospitalBn', 'chamberSummary',
-          'chamberSummaryBn', 'displayOrder', 'isActive', 'createdAt', 'updatedAt'
+          'chamberSummaryBn', 'consultationFee', 'showFeeToPatients',
+          'displayOrder', 'isActive', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.doctorId) &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
@@ -275,6 +276,8 @@ service cloud.firestore {
         isOptString(data, 'attachedHospitalBn', 240) &&
         isOptString(data, 'chamberSummary', 240) &&
         isOptString(data, 'chamberSummaryBn', 280) &&
+        (!('consultationFee' in data) || (data.consultationFee is number && data.consultationFee >= 0 && data.consultationFee <= 100000)) &&
+        (!('showFeeToPatients' in data) || data.showFeeToPatients is bool) &&
         data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 999 &&
         data.isActive is bool &&
         data.createdAt is timestamp &&
@@ -347,7 +350,9 @@ service cloud.firestore {
           'doctorId', 'doctorName', 'doctorSpecialty', 'sessionId', 'sessionLabel',
           'appointmentDate', 'appointmentTime', 'serialNumber',
           'patientsAheadAtBooking', 'bookingStatus', 'bookingSource',
-          'lookupHash', 'lockHash', 'verifyHash', 'notes', 'createdAt', 'updatedAt'
+          'lookupHash', 'lockHash', 'verifyHash', 'notes',
+          'feeAmount', 'paymentStatus', 'paymentMode', 'paidAt', 'collectedByUid',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.appointmentId) &&
         isValidConfirmationId(data.confirmationId) &&
@@ -368,6 +373,11 @@ service cloud.firestore {
         isValidHashId(data.lockHash) &&
         (!('verifyHash' in data) || isValidHashId(data.verifyHash)) &&
         isOptString(data, 'notes', 300) &&
+        (!('feeAmount' in data) || (data.feeAmount is number && data.feeAmount >= 0 && data.feeAmount <= 100000)) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'paid', 'waived']) &&
+        (!('paymentMode' in data) || data.paymentMode in ['cash', 'upi', 'card']) &&
+        (!('paidAt' in data) || data.paidAt == null || data.paidAt is timestamp) &&
+        isOptString(data, 'collectedByUid', 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -643,7 +653,9 @@ service cloud.firestore {
           'doctorId', 'doctorName', 'doctorSpecialty', 'sessionId', 'sessionLabel',
           'appointmentDate', 'appointmentTime', 'serialNumber',
           'patientsAheadAtBooking', 'bookingStatus', 'bookingSource',
-          'lookupHash', 'lockHash', 'verifyHash', 'notes', 'createdAt', 'updatedAt'
+          'lookupHash', 'lockHash', 'verifyHash', 'notes',
+          'feeAmount', 'paymentStatus', 'paymentMode', 'paidAt', 'collectedByUid',
+          'createdAt', 'updatedAt'
         ]) &&
         data.clinicId == clinicId &&
         isValidId(data.appointmentId) &&
@@ -665,6 +677,11 @@ service cloud.firestore {
         isValidHashId(data.lockHash) &&
         (!('verifyHash' in data) || isValidHashId(data.verifyHash)) &&
         isOptString(data, 'notes', 300) &&
+        (!('feeAmount' in data) || (data.feeAmount is number && data.feeAmount >= 0 && data.feeAmount <= 100000)) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'paid', 'waived']) &&
+        (!('paymentMode' in data) || data.paymentMode in ['cash', 'upi', 'card']) &&
+        (!('paidAt' in data) || data.paidAt == null || data.paidAt is timestamp) &&
+        isOptString(data, 'collectedByUid', 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -678,7 +695,8 @@ service cloud.firestore {
           'clinicId', 'doctorId', 'name', 'nameBn', 'specialty', 'specialtyBn',
           'qualifications', 'professionalDetails', 'professionalDetailsBn',
           'attachedHospital', 'attachedHospitalBn', 'chamberSummary',
-          'chamberSummaryBn', 'displayOrder', 'isActive', 'createdAt', 'updatedAt'
+          'chamberSummaryBn', 'consultationFee', 'showFeeToPatients',
+          'displayOrder', 'isActive', 'createdAt', 'updatedAt'
         ]) &&
         data.clinicId == clinicId &&
         isValidId(data.doctorId) &&
@@ -693,6 +711,8 @@ service cloud.firestore {
         isOptString(data, 'attachedHospitalBn', 240) &&
         isOptString(data, 'chamberSummary', 240) &&
         isOptString(data, 'chamberSummaryBn', 280) &&
+        (!('consultationFee' in data) || (data.consultationFee is number && data.consultationFee >= 0 && data.consultationFee <= 100000)) &&
+        (!('showFeeToPatients' in data) || data.showFeeToPatients is bool) &&
         data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 999 &&
         data.isActive is bool &&
         data.createdAt is timestamp &&
@@ -1071,6 +1091,7 @@ service cloud.firestore {
       allow create: if isValidId(appointmentId) && isValidAppointment(incoming()) &&
         incoming().appointmentId == appointmentId &&
         incoming().bookingStatus == 'confirmed' &&
+        (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'unpaid') &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
@@ -1101,7 +1122,9 @@ service cloud.firestore {
         incoming().lockHash == existing().lockHash &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['bookingStatus', 'notes', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'bookingStatus', 'notes', 'feeAmount', 'paymentStatus', 'paymentMode', 'paidAt', 'collectedByUid', 'updatedAt'
+        ]);
       allow delete: if canOperateSurakshaRoot('bookings') && isValidId(appointmentId);
     }
 
@@ -1473,6 +1496,7 @@ service cloud.firestore {
           isValidTenantAppointment(incoming(), clinicId) &&
           incoming().appointmentId == appointmentId &&
           incoming().bookingStatus == 'confirmed' &&
+          (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'unpaid') &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           clinicIsActive(clinicId) &&
@@ -1529,7 +1553,9 @@ service cloud.firestore {
           incoming().lockHash == existing().lockHash &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['bookingStatus', 'notes', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'bookingStatus', 'notes', 'feeAmount', 'paymentStatus', 'paymentMode', 'paidAt', 'collectedByUid', 'updatedAt'
+          ]);
         allow delete: if canOperateClinicData(clinicId, 'bookings') && isValidId(appointmentId);
       }
 
