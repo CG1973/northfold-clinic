@@ -431,6 +431,34 @@ export function DoctorBookingPage({
               </section>
             )}
 
+            {/* No Schedule Configured Notice */}
+            {doctorSchedules.length === 0 && (
+              <section className="bg-amber-50 border border-amber-200 rounded-xl p-5 sm:p-6 space-y-3">
+                <div className="flex items-start gap-3">
+                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-700" />
+                  <div className="space-y-1">
+                    <h2 className="text-base font-bold text-amber-950">
+                      {lang === 'bn'
+                        ? 'এই ডাক্তারের চেম্বার সময়সূচি এখনও সেট করা হয়নি'
+                        : 'Chamber Schedule Not Set Yet'}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-amber-900 leading-relaxed">
+                      {lang === 'bn'
+                        ? 'এই ডাক্তারের জন্য এখনও কোনো বুকিং সেশন চালু করা হয়নি। ক্লিনিক অ্যাডমিন প্যানেলে গিয়ে Schedules → Add Session থেকে চেম্বারের দিন ও সময় যোগ করলে অনলাইন বুকিং চালু হয়ে যাবে।'
+                        : 'No bookable chamber schedule has been configured for this doctor yet. The clinic administrator can add weekly days and times under Admin → Schedules → Add Session to enable online booking.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="min-h-[42px] px-4 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-amber-950 hover:bg-amber-100"
+                >
+                  {t('backToDoctors', lang)}
+                </button>
+              </section>
+            )}
+
             {/* DYNAMIC UPCOMING CHAMBER DATES (Asia/Kolkata, Any Date Selectable!) */}
             {activeSchedule && (
               <section className="space-y-3">

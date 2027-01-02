@@ -683,11 +683,25 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
     if ((err as BookingError).code) throw err;
 
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('already exists')) {
+    const lower = msg.toLowerCase();
+    if (lower.includes('already exists')) {
       throw createBookingError(
         'DUPLICATE',
         `A booking already exists with mobile number ${phone10} for ${input.doctor.name} (${liveSchedule.label}) on ${chosenDate}.`,
         `${phone10} নম্বর দিয়ে ${chosenDate} তারিখে এই ডাক্তার ও সেশনে ইতিমধ্যেই একটি বুকিং রয়েছে।`
+      );
+    }
+    if (lower.includes('permission')) {
+      const clinicHint = paths.isLegacyRoot
+        ? ''
+        : ` (Admin hint: check /master that "${paths.clinicId}" has status = active, bookingPrefix = "${clinicPrefix}", and this doctor's schedule is Open.)`;
+      const clinicHintBn = paths.isLegacyRoot
+        ? ''
+        : ` (অ্যাডমিন যাচাই করুন: /master পেজে "${paths.clinicId}" ক্লিনিকের status = active, bookingPrefix = "${clinicPrefix}" এবং ডাক্তারের সেশনটি Open আছে কিনা।)`;
+      throw createBookingError(
+        'PERMISSION',
+        `Could not save booking. Either a booking already exists with mobile ${phone10} on ${chosenDate}, or clinic booking settings prevented saving.${clinicHint}`,
+        `বুকিং সংরক্ষণ করা যায়নি। ${phone10} নম্বরে ${chosenDate} তারিখে ইতিমধ্যেই বুকিং থাকতে পারে, অথবা ক্লিনিকের বুকিং সেটিংসে সমস্যা আছে।${clinicHintBn}`
       );
     }
 

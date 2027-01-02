@@ -176,6 +176,10 @@ export function AdminDashboard({
   }, [isLegacy, clinic?.name, clinic?.slug]);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [schedulePrefill, setSchedulePrefill] = useState<{
+    doctorId: string;
+    openAdd: boolean;
+  } | null>(null);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [loadingData, setLoadingData] = useState(true);
@@ -1652,6 +1656,9 @@ export function AdminDashboard({
               adminUid={user.uid}
               adminEmail={user.email}
               onRefresh={handleRefreshAll}
+              initialDoctorId={schedulePrefill?.doctorId}
+              initialOpenAdd={schedulePrefill?.openAdd}
+              onConsumeInitial={() => setSchedulePrefill(null)}
             />
           )}
 
@@ -1671,6 +1678,11 @@ export function AdminDashboard({
                 lang={lang}
                 adminUid={user.uid}
                 adminEmail={user.email}
+                schedules={schedules}
+                onSetScheduleForDoctor={(doctorId) => {
+                  setSchedulePrefill({ doctorId, openAdd: true });
+                  setActiveTab('schedules');
+                }}
                 photoDrafts={photoDrafts}
                 onAddPhotoDrafts={onAddPhotoDrafts}
                 onRemovePhotoDraft={onRemovePhotoDraft}

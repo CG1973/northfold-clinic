@@ -240,30 +240,48 @@ export function BookingModal({
             </div>
           )}
 
-          <div>
-            <label htmlFor="modal-date-select" className="block text-xs font-semibold text-slate-700 mb-1.5">
-              {t('availableDatesTitle', lang)} *
-            </label>
-            <select
-              id="modal-date-select"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm text-[#0F2238]"
-            >
-              {upcomingDates.map((d) => (
-                <option key={d.date} value={d.date} disabled={d.availability !== 'available'}>
-                  {formatReadableDate(d.date, lang)} —{' '}
-                  {d.availability === 'full'
-                    ? 'FULL'
-                    : d.availability === 'closed'
-                    ? 'Closed'
-                    : lang === 'bn'
-                    ? `বুকিং: ${d.bookedCount}${d.maxCapacity > 0 ? `/${d.maxCapacity}` : ''} (পরবর্তী #${d.lastSerial + 1})`
-                    : `Booked: ${d.bookedCount}${d.maxCapacity > 0 ? `/${d.maxCapacity}` : ''} (Next #${d.lastSerial + 1})`}
-                </option>
-              ))}
-            </select>
-          </div>
+          {doctorSchedules.length === 0 ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <span className="leading-relaxed">
+                {lang === 'bn'
+                  ? 'এই ডাক্তারের কোনো চেম্বার সময়সূচি এখনও সেট করা হয়নি। বুকিং চালু করতে প্রথমে "সময়সূচি ও ছুটি" (Schedules) ট্যাব থেকে একটি সেশন যোগ করুন।'
+                  : 'No chamber schedule has been set for this doctor yet. Add an enabled session in the "Schedules" tab before creating walk-in or online bookings.'}
+              </span>
+            </div>
+          ) : (
+            <div>
+              <label htmlFor="modal-date-select" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                {t('availableDatesTitle', lang)} *
+              </label>
+              <select
+                id="modal-date-select"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm text-[#0F2238]"
+              >
+                {upcomingDates.map((d) => (
+                  <option key={d.date} value={d.date} disabled={d.availability !== 'available'}>
+                    {formatReadableDate(d.date, lang)} —{' '}
+                    {d.availability === 'full'
+                      ? 'FULL'
+                      : d.availability === 'closed'
+                      ? 'Closed'
+                      : lang === 'bn'
+                      ? `বুকিং: ${d.bookedCount}${d.maxCapacity > 0 ? `/${d.maxCapacity}` : ''} (পরবর্তী #${d.lastSerial + 1})`
+                      : `Booked: ${d.bookedCount}${d.maxCapacity > 0 ? `/${d.maxCapacity}` : ''} (Next #${d.lastSerial + 1})`}
+                  </option>
+                ))}
+              </select>
+              {!activeDateRow && (
+                <p className="text-[11px] text-amber-800 mt-1.5">
+                  {lang === 'bn'
+                    ? 'এই সেশনের জন্য বর্তমানে কোনো খোলা তারিখ নেই। Schedules ট্যাবে গিয়ে সেশনটি "Open" আছে কিনা দেখুন।'
+                    : 'No open dates are currently available for this session. Verify the session is set to Open in the Schedules tab.'}
+                </p>
+              )}
+            </div>
+          )}
 
           <div>
             <label htmlFor="booking-patient-name" className="block text-sm font-semibold text-[#0F2238] mb-1">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  Calendar,
   Camera,
   CheckCircle2,
   Loader2,
@@ -11,6 +12,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { saveScheduleAndSyncFutureSlots } from '../lib/bookingService';
+import { generateSafeId } from '../lib/crypto';
+import { formatWeekdays } from '../lib/dateUtils';
 import {
   deleteClinicDoctor,
   extractTenantDoctorErrorMessage,
@@ -19,7 +23,7 @@ import {
   toggleClinicDoctorActive,
 } from '../lib/tenantDoctorService';
 import type { DoctorPhotoImportDraft } from '../lib/saasServiceInterfaces';
-import type { Clinic, Doctor, Language } from '../types';
+import type { Clinic, Doctor, Language, Schedule, SessionType } from '../types';
 import { DoctorPhotoImportModal } from './DoctorPhotoImportModal';
 
 interface Props {
@@ -27,11 +31,22 @@ interface Props {
   lang: Language;
   adminUid: string;
   adminEmail: string | null | undefined;
+  schedules?: Schedule[];
+  onSetScheduleForDoctor?: (doctorId: string) => void;
   photoDrafts: DoctorPhotoImportDraft[];
   onAddPhotoDrafts?: (drafts: DoctorPhotoImportDraft[]) => void;
   onRemovePhotoDraft?: (key: string) => void;
   onDoctorsChanged?: () => Promise<void>;
 }
+
+const WEEKDAY_CHOICES = [
+  { val: 1, en: 'Mon', bn: 'সোম' },
+  { val: 2, en: 'Tue', bn: 'মঙ্গল' },
+  { val: 3, en: 'Wed', bn: 'বুধ' },
+  { val: 4, en: 'Thu', bn: 'বৃহঃ' },
+  { val: 5, en: 'Fri', bn: 'শুক্র' },
+  { val: 6, en: 'Sat', bn: 'শনি' },
+];
 
 interface DoctorFormState {
   doctorId: string;
@@ -48,6 +63,14 @@ interface DoctorFormState {
   displayOrder: number;
   isActive: boolean;
   sourceDraftKey: string | null;
+  createInitialSchedule: boolean;
+  sessionLabel: string;
+  sessionType: SessionType;
+  weekdays: number[];
+  startTime: string;
+  endTime: string;
+  displayTime: string;
+  maxCapacity: string;
 }
 
 const EMPTY_FORM: DoctorFormState = {
@@ -65,6 +88,14 @@ const EMPTY_FORM: DoctorFormState = {
   displayOrder: 1,
   isActive: true,
   sourceDraftKey: null,
+  createInitialSchedule: true,
+  sessionLabel: 'Chamber Session',
+  sessionType: 'evening',
+  weekdays: [1, 2, 3, 4, 5, 6],
+  startTime: '17:00',
+  endTime: '20:00',
+  displayTime: '5:00 PM',
+  maxCapacity: '',
 };
 
 export function TenantDoctorsManager({
@@ -72,6 +103,8 @@ export function TenantDoctorsManager({
   lang,
   adminUid,
   adminEmail,
+  schedules,
+  onSetScheduleForDoctor,
   photoDrafts,
   onAddPhotoDrafts,
   onRemovePhotoDraft,
@@ -152,6 +185,7 @@ export function TenantDoctorsManager({
 
   function openEditForm(doctor: Doctor) {
     setForm({
+      ...EMPTY_FORM,
       doctorId: doctor.doctorId,
       name: doctor.name,
       nameBn: doctor.nameBn,
@@ -169,6 +203,7 @@ export function TenantDoctorsManager({
       displayOrder: doctor.displayOrder,
       isActive: doctor.isActive,
       sourceDraftKey: null,
+      createInitialSchedule: false,
     });
     setIsNew(false);
     setFormError(null);
@@ -184,6 +219,7 @@ export function TenantDoctorsManager({
       ? String(draft.consultationFee).replace(/[^\d.]/g, '')
       : '';
     setForm({
+      ...EMPTY_FORM,
       doctorId: '',
       name: draft.name || '',
       nameBn: '',
@@ -198,6 +234,7 @@ export function TenantDoctorsManager({
       displayOrder: doctors.length + 1,
       isActive: true,
       sourceDraftKey: key,
+      createInitialSchedule: true,
     });
     setIsNew(true);
     setFormError(null);
@@ -208,6 +245,26 @@ export function TenantDoctorsManager({
     e.preventDefault();
     setFormError(null);
     setBanner(null);
+
+    if (isNew && form.createInitialSchedule) {
+      if (form.weekdays.length === 0) {
+        setFormError(
+          lang === 'bn'
+            ? 'অনলাইন বুকিং চালু করতে অন্তত একটি চেম্বার দিন (সোম–শনি) নির্বাচন করুন।'
+            : 'Select at least one chamber weekday (Mon–Sat) to enable online booking.'
+        );
+        return;
+      }
+      if (form.sessionLabel.trim().length < 2 || form.displayTime.trim().length < 2) {
+        setFormError(
+          lang === 'bn'
+            ? 'সেশনের নাম ও প্রদর্শিত সময় লিখুন (কমপক্ষে ২ অক্ষর)।'
+            : 'Enter a session name and display time (at least 2 characters each).'
+        );
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       const parsedFee =
@@ -237,16 +294,83 @@ export function TenantDoctorsManager({
       if (form.sourceDraftKey) {
         removeDraftByKey(form.sourceDraftKey);
       }
+
+      let scheduleCreated = false;
+      let scheduleErrMessage: string | null = null;
+
+      if (isNew && form.createInitialSchedule && form.weekdays.length > 0) {
+        const parsedCap =
+          form.maxCapacity.trim() === ''
+            ? 0
+            : Math.max(0, Math.min(1000, parseInt(form.maxCapacity.trim(), 10) || 0));
+        try {
+          await saveScheduleAndSyncFutureSlots({
+            clinic,
+            sessionId: generateSafeId('sess'),
+            doctorId: result.doctorId,
+            label: form.sessionLabel.trim(),
+            labelBn: form.sessionLabel.trim(),
+            sessionType: form.sessionType,
+            weekdays: form.weekdays,
+            startTime: form.startTime || '17:00',
+            endTime: form.endTime || '20:00',
+            displayTime: form.displayTime.trim(),
+            displayTimeBn: form.displayTime.trim(),
+            maxCapacity: parsedCap,
+            isEnabled: true,
+            actorUid: adminUid,
+            actorEmail: adminEmail,
+          });
+          scheduleCreated = true;
+        } catch (sErr) {
+          let raw = sErr instanceof Error ? sErr.message : 'Failed to create initial schedule.';
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed?.error) raw = parsed.error;
+          } catch {
+            // plain message
+          }
+          scheduleErrMessage = raw;
+        }
+      }
+
       setFormOpen(false);
       await loadDoctors();
       await onDoctorsChanged?.();
-      setBanner({
-        type: 'success',
-        message:
-          lang === 'bn'
-            ? `${form.name.trim()} — ${result.created ? 'নতুন ডাক্তার যোগ করা হয়েছে' : 'তথ্য আপডেট হয়েছে'}।`
-            : `${form.name.trim()} — ${result.created ? 'saved to Firestore.' : 'updated in Firestore.'}`,
-      });
+
+      if (scheduleErrMessage) {
+        setBanner({
+          type: 'error',
+          message:
+            lang === 'bn'
+              ? `${form.name.trim()} সেভ হয়েছে, কিন্তু চেম্বার সময়সূচি তৈরি হয়নি (${scheduleErrMessage})। অনুগ্রহ করে "সময়সূচি ও ছুটি" ট্যাব থেকে সেশন যোগ করুন।`
+              : `${form.name.trim()} was saved, but the initial schedule failed (${scheduleErrMessage}). Please add it under the "Schedules" tab.`,
+        });
+      } else if (isNew && scheduleCreated) {
+        setBanner({
+          type: 'success',
+          message:
+            lang === 'bn'
+              ? `${form.name.trim()} এবং চেম্বার সময়সূচি সেভ হয়েছে — এখন রোগীরা বুক করতে পারবেন।`
+              : `${form.name.trim()} and chamber schedule saved — patients can now book appointments.`,
+        });
+      } else if (isNew && !form.createInitialSchedule) {
+        setBanner({
+          type: 'success',
+          message:
+            lang === 'bn'
+              ? `${form.name.trim()} যোগ করা হয়েছে। বুকিং চালু করতে "সময়সূচি ও ছুটি" ট্যাব থেকে চেম্বার দিন ও সময় সেট করুন।`
+              : `${form.name.trim()} added. To accept bookings, set chamber days & time in the "Schedules" tab.`,
+        });
+      } else {
+        setBanner({
+          type: 'success',
+          message:
+            lang === 'bn'
+              ? `${form.name.trim()} — ${result.created ? 'নতুন ডাক্তার যোগ করা হয়েছে' : 'তথ্য আপডেট হয়েছে'}।`
+              : `${form.name.trim()} — ${result.created ? 'saved to Firestore.' : 'updated in Firestore.'}`,
+        });
+      }
     } catch (err) {
       setFormError(extractTenantDoctorErrorMessage(err, clinic.clinicId));
     } finally {
@@ -306,8 +430,8 @@ export function TenantDoctorsManager({
           type: firstError ? 'error' : 'success',
           message:
             lang === 'bn'
-              ? `${savedCount} জন ডাক্তার Firestore-এ সেভ হয়েছে।${skippedCount > 0 ? ` (${skippedCount} জন বাদ পড়েছে${firstError ? `: ${firstError}` : ''})` : ''}`
-              : `Saved ${savedCount} doctor(s) to Firestore.${skippedCount > 0 ? ` (${skippedCount} skipped${firstError ? `: ${firstError}` : ''})` : ''}`,
+              ? `${savedCount} জন ডাক্তার Firestore-এ সেভ হয়েছে। বুকিং চালু করতে প্রতিটি ডাক্তারের জন্য "সময়সূচি সেট করুন" বাটনে ক্লিক করুন।${skippedCount > 0 ? ` (${skippedCount} জন বাদ পড়েছে${firstError ? `: ${firstError}` : ''})` : ''}`
+              : `Saved ${savedCount} doctor(s) to Firestore. Click "Set Chamber Time" on each doctor to enable bookings.${skippedCount > 0 ? ` (${skippedCount} skipped${firstError ? `: ${firstError}` : ''})` : ''}`,
         });
       } else {
         setBanner({
@@ -481,82 +605,133 @@ export function TenantDoctorsManager({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {doctors.map((d) => (
-            <div
-              key={d.doctorId}
-              className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-3"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-[#0E4D85]">
-                      {lang === 'bn' && d.specialtyBn ? d.specialtyBn : d.specialty} · #{d.displayOrder}
-                    </p>
-                    <h3 className="text-sm sm:text-base font-bold text-[#0F2238] mt-0.5 truncate">
-                      {d.name}
-                    </h3>
-                    {d.nameBn && d.nameBn !== d.name && (
-                      <p className="text-xs text-slate-600 truncate">{d.nameBn}</p>
-                    )}
-                  </div>
-                  <span
-                    className={`text-[11px] font-bold shrink-0 ${
-                      d.isActive ? 'text-emerald-700' : 'text-slate-500'
-                    }`}
-                  >
-                    {d.isActive
-                      ? lang === 'bn'
-                        ? 'সক্রিয়'
-                        : 'Active'
-                      : lang === 'bn'
-                      ? 'নিষ্ক্রিয়'
-                      : 'Inactive'}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-700 mt-2">{d.qualifications}</p>
-                {d.chamberSummary && (
-                  <p className="text-xs text-slate-600 mt-1">{d.chamberSummary}</p>
-                )}
-                {d.attachedHospital && (
-                  <p className="text-[11px] text-slate-500 mt-1">{d.attachedHospital}</p>
-                )}
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                  {typeof d.consultationFee === 'number' && d.consultationFee > 0 ? (
-                    <span className="font-semibold text-[#0B3B66] bg-[#F0F6FC] border border-[#CFE0F2] px-2 py-0.5 rounded tabular-nums">
-                      {lang === 'bn' ? `ফি: ₹${d.consultationFee}` : `Fee: ₹${d.consultationFee}`}
-                    </span>
-                  ) : (
-                    <span className="text-slate-500 text-[11px]">
-                      {lang === 'bn' ? 'ফি সেট করা হয়নি' : 'Fee not set'}
-                    </span>
-                  )}
-                  {typeof d.consultationFee === 'number' && d.consultationFee > 0 && (
+          {doctors.map((d) => {
+            const docSchedules = schedules ? schedules.filter((s) => s.doctorId === d.doctorId) : [];
+            const openSchedules = docSchedules.filter((s) => s.isEnabled);
+            const hasSchedulesProp = schedules !== undefined;
+            const missingSchedule = hasSchedulesProp && openSchedules.length === 0;
+
+            return (
+              <div
+                key={d.doctorId}
+                className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-[#0E4D85]">
+                        {lang === 'bn' && d.specialtyBn ? d.specialtyBn : d.specialty} · #{d.displayOrder}
+                      </p>
+                      <h3 className="text-sm sm:text-base font-bold text-[#0F2238] mt-0.5 truncate">
+                        {d.name}
+                      </h3>
+                      {d.nameBn && d.nameBn !== d.name && (
+                        <p className="text-xs text-slate-600 truncate">{d.nameBn}</p>
+                      )}
+                    </div>
                     <span
-                      className={`text-[11px] font-medium ${
-                        d.showFeeToPatients ? 'text-emerald-700' : 'text-amber-700'
+                      className={`text-[11px] font-bold shrink-0 ${
+                        d.isActive ? 'text-emerald-700' : 'text-slate-500'
                       }`}
                     >
-                      {d.showFeeToPatients
+                      {d.isActive
                         ? lang === 'bn'
-                          ? 'রোগীরা দেখতে পাবে'
-                          : 'Visible to patients'
+                          ? 'সক্রিয়'
+                          : 'Active'
                         : lang === 'bn'
-                        ? 'রোগীদের কাছে গোপন'
-                        : 'Hidden from patients'}
+                        ? 'নিষ্ক্রিয়'
+                        : 'Inactive'}
                     </span>
+                  </div>
+                  <p className="text-xs text-slate-700 mt-2">{d.qualifications}</p>
+                  {d.chamberSummary && (
+                    <p className="text-xs text-slate-600 mt-1">{d.chamberSummary}</p>
+                  )}
+                  {d.attachedHospital && (
+                    <p className="text-[11px] text-slate-500 mt-1">{d.attachedHospital}</p>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    {typeof d.consultationFee === 'number' && d.consultationFee > 0 ? (
+                      <span className="font-semibold text-[#0B3B66] bg-[#F0F6FC] border border-[#CFE0F2] px-2 py-0.5 rounded tabular-nums">
+                        {lang === 'bn' ? `ফি: ₹${d.consultationFee}` : `Fee: ₹${d.consultationFee}`}
+                      </span>
+                    ) : (
+                      <span className="text-slate-500 text-[11px]">
+                        {lang === 'bn' ? 'ফি সেট করা হয়নি' : 'Fee not set'}
+                      </span>
+                    )}
+                    {typeof d.consultationFee === 'number' && d.consultationFee > 0 && (
+                      <span
+                        className={`text-[11px] font-medium ${
+                          d.showFeeToPatients ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {d.showFeeToPatients
+                          ? lang === 'bn'
+                            ? 'রোগীরা দেখতে পাবে'
+                            : 'Visible to patients'
+                          : lang === 'bn'
+                          ? 'রোগীদের কাছে গোপন'
+                          : 'Hidden from patients'}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Schedule Status Banner */}
+                  {hasSchedulesProp && (
+                    missingSchedule ? (
+                      <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 flex flex-col gap-2">
+                        <div className="flex items-start gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700" />
+                          <span className="font-medium leading-snug">
+                            {docSchedules.length === 0
+                              ? lang === 'bn'
+                                ? 'কোনো চেম্বার সময়সূচি সেট করা নেই — রোগীরা বুক করতে পারবে না।'
+                                : 'No booking schedule set yet — patients cannot book until chamber days & time are added.'
+                              : lang === 'bn'
+                              ? 'এই ডাক্তারের সব সেশন বর্তমানে বন্ধ আছে।'
+                              : 'All sessions for this doctor are currently closed.'}
+                          </span>
+                        </div>
+                        {onSetScheduleForDoctor && (
+                          <button
+                            type="button"
+                            onClick={() => onSetScheduleForDoctor(d.doctorId)}
+                            className="self-start min-h-[32px] px-2.5 rounded-md bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                          >
+                            <Calendar className="w-3.5 h-3.5" />
+                            <span>
+                              {lang === 'bn' ? 'সময়সূচি সেট করুন' : 'Set Chamber Time'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-2 text-[11px] text-emerald-900 space-y-0.5">
+                        <p className="font-semibold">
+                          {lang === 'bn'
+                            ? `বুকিং চালু (${openSchedules.length} টি সেশন)`
+                            : `Booking Open (${openSchedules.length} session${openSchedules.length > 1 ? 's' : ''})`}
+                        </p>
+                        {openSchedules.slice(0, 2).map((s) => (
+                          <p key={s.sessionId} className="text-emerald-800 truncate">
+                            {formatWeekdays(s.weekdays, lang)} · {s.displayTime}
+                          </p>
+                        ))}
+                      </div>
+                    )
                   )}
                 </div>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => openEditForm(d)}
-                  className="min-h-[36px] px-3 rounded-lg border border-slate-300 text-xs font-semibold text-[#0F2238] hover:bg-slate-50 inline-flex items-center gap-1.5"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => openEditForm(d)}
+                    className="min-h-[36px] px-3 rounded-lg border border-slate-300 text-xs font-semibold text-[#0F2238] hover:bg-slate-50 inline-flex items-center gap-1.5"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                  </button>
                 <button
                   type="button"
                   disabled={togglingId === d.doctorId}
@@ -588,7 +763,8 @@ export function TenantDoctorsManager({
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -842,6 +1018,158 @@ export function TenantDoctorsManager({
                 </div>
               </div>
             </div>
+
+            {isNew && (
+              <div className="rounded-xl border border-[#CFE0F2] bg-[#F4F8FC] p-4 space-y-3">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.createInitialSchedule}
+                    onChange={(e) =>
+                      setForm({ ...form, createInitialSchedule: e.target.checked })
+                    }
+                    className="w-4 h-4 mt-0.5 accent-[#0B3B66]"
+                  />
+                  <div>
+                    <p className="text-xs sm:text-sm font-bold text-[#0B3B66]">
+                      {lang === 'bn'
+                        ? 'প্রাথমিক চেম্বার সময়সূচি (অনলাইন বুকিং চালু করতে)'
+                        : 'Initial Chamber Schedule (for Online Booking)'}
+                    </p>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      {lang === 'bn'
+                        ? 'এটি চালু রাখলে ডাক্তার সেভ হওয়ার সাথে সাথেই রোগীরা অ্যাপয়েন্টমেন্ট বুক করতে পারবেন।'
+                        : 'Creates an open weekly schedule right away so patients can book immediately.'}
+                    </p>
+                  </div>
+                </label>
+
+                {form.createInitialSchedule && (
+                  <div className="space-y-3 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {lang === 'bn' ? 'সেশনের নাম *' : 'Session Name *'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={100}
+                          value={form.sessionLabel}
+                          onChange={(e) => setForm({ ...form, sessionLabel: e.target.value })}
+                          placeholder="e.g. Evening Session"
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {lang === 'bn' ? 'প্রদর্শিত সময় *' : 'Display Time *'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={80}
+                          value={form.displayTime}
+                          onChange={(e) => setForm({ ...form, displayTime: e.target.value })}
+                          placeholder="e.g. 5:00 PM"
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {lang === 'bn' ? 'শুরুর সময় (24h)' : 'Start Time (24h)'}
+                        </label>
+                        <input
+                          type="time"
+                          value={form.startTime}
+                          onChange={(e) => setForm({ ...form, startTime: e.target.value })}
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {lang === 'bn' ? 'শেষের সময় (24h)' : 'End Time (24h)'}
+                        </label>
+                        <input
+                          type="time"
+                          value={form.endTime}
+                          onChange={(e) => setForm({ ...form, endTime: e.target.value })}
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {lang === 'bn' ? 'সর্বোচ্চ রোগী (খালি = সীমা নেই)' : 'Max Limit (blank = no limit)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000}
+                          value={form.maxCapacity}
+                          onChange={(e) => setForm({ ...form, maxCapacity: e.target.value })}
+                          placeholder={lang === 'bn' ? 'খালি রাখলে সীমা নেই' : 'Blank = unlimited'}
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {lang === 'bn' ? 'সেশনের ধরন' : 'Session Type'}
+                        </label>
+                        <select
+                          value={form.sessionType}
+                          onChange={(e) =>
+                            setForm({ ...form, sessionType: e.target.value as SessionType })
+                          }
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                        >
+                          <option value="morning">{lang === 'bn' ? 'সকাল (Morning)' : 'Morning'}</option>
+                          <option value="afternoon">{lang === 'bn' ? 'দুপুর (Afternoon)' : 'Afternoon'}</option>
+                          <option value="evening">{lang === 'bn' ? 'সন্ধ্যা (Evening)' : 'Evening'}</option>
+                          <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                        {lang === 'bn' ? 'সাপ্তাহিক চেম্বার দিন (রবিবার বন্ধ) *' : 'Chamber Days (Mon–Sat) *'}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {WEEKDAY_CHOICES.map((w) => {
+                          const active = form.weekdays.includes(w.val);
+                          return (
+                            <button
+                              key={w.val}
+                              type="button"
+                              onClick={() =>
+                                setForm((prev) => ({
+                                  ...prev,
+                                  weekdays: active
+                                    ? prev.weekdays.filter((x) => x !== w.val)
+                                    : [...prev.weekdays, w.val].sort((a, b) => a - b),
+                                }))
+                              }
+                              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border transition-colors ${
+                                active
+                                  ? 'bg-[#0B3B66] text-white border-[#0B3B66]'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {lang === 'bn' ? w.bn : w.en}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {formError && (
               <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">

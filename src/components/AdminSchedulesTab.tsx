@@ -30,6 +30,9 @@ interface Props {
   adminUid: string;
   adminEmail: string | null | undefined;
   onRefresh: () => Promise<void>;
+  initialDoctorId?: string | null;
+  initialOpenAdd?: boolean;
+  onConsumeInitial?: () => void;
 }
 
 const WEEKDAY_CHOICES = [
@@ -62,12 +65,16 @@ export function AdminSchedulesTab({
   adminUid,
   adminEmail,
   onRefresh,
+  initialDoctorId,
+  initialOpenAdd,
+  onConsumeInitial,
 }: Props) {
   const paths = resolveClinicCollectionPaths(clinic);
   const isLegacy = paths.isLegacyRoot;
   const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string>('all');
   const [drafts, setDrafts] = useState<Record<string, DraftState>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [creatingSession, setCreatingSession] = useState(false);
   const [syncingDefaults, setSyncingDefaults] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     type: 'success' | 'error';
@@ -108,6 +115,18 @@ export function AdminSchedulesTab({
       }
     }
   }, [doctors, newSched.doctorId, hDoctorId]);
+
+  useEffect(() => {
+    if (!initialDoctorId && !initialOpenAdd) return;
+    if (initialDoctorId) {
+      setSelectedDoctorFilter(initialDoctorId);
+      setNewSched((prev) => ({ ...prev, doctorId: initialDoctorId }));
+    }
+    if (initialOpenAdd) {
+      setShowAddSession(true);
+    }
+    onConsumeInitial?.();
+  }, [initialDoctorId, initialOpenAdd, onConsumeInitial]);
 
   const doctorMap = useMemo(() => {
     const map = new Map<string, Doctor>();
@@ -287,25 +306,41 @@ export function AdminSchedulesTab({
     if (!newSched.doctorId || newSched.weekdays.length === 0) {
       setStatusBanner({
         type: 'error',
-        message: 'Select a doctor and at least one chamber weekday (Mon–Sat).',
+        message:
+          lang === 'bn'
+            ? 'একজন ডাক্তার ও অন্তত একটি চেম্বার দিন (সোম–শনি) নির্বাচন করুন।'
+            : 'Select a doctor and at least one chamber weekday (Mon–Sat).',
+      });
+      return;
+    }
+    if (newSched.label.trim().length < 2 || newSched.displayTime.trim().length < 2) {
+      setStatusBanner({
+        type: 'error',
+        message:
+          lang === 'bn'
+            ? 'সেশনের নাম এবং প্রদর্শিত সময় লিখুন (কমপক্ষে ২ অক্ষর)।'
+            : 'Session name and display time must each be at least 2 characters.',
       });
       return;
     }
     const sessionId = generateSafeId('sess');
     const parsedCap =
-      newSched.maxCapacity.trim() === '' ? 0 : Math.max(0, Math.min(1000, parseInt(newSched.maxCapacity, 10) || 0));
+      newSched.maxCapacity.trim() === ''
+        ? 0
+        : Math.max(0, Math.min(1000, parseInt(newSched.maxCapacity, 10) || 0));
 
+    setCreatingSession(true);
     try {
       await saveScheduleAndSyncFutureSlots({
         clinic,
         sessionId,
         doctorId: newSched.doctorId,
         label: newSched.label.trim(),
-        labelBn: (newSched.labelBn.trim() || newSched.label.trim()),
+        labelBn: newSched.labelBn.trim() || newSched.label.trim(),
         sessionType: newSched.sessionType,
         weekdays: newSched.weekdays,
-        startTime: newSched.startTime,
-        endTime: newSched.endTime,
+        startTime: newSched.startTime || '17:30',
+        endTime: newSched.endTime || '20:30',
         displayTime: newSched.displayTime.trim(),
         displayTimeBn: newSched.displayTime.trim(),
         maxCapacity: parsedCap,
@@ -325,14 +360,23 @@ export function AdminSchedulesTab({
         type: 'success',
         message:
           lang === 'bn'
-            ? 'নতুন সেশন সফলভাবে Firestore-এ তৈরি হয়েছে।'
-            : 'New chamber session created and saved in Firestore.',
+            ? 'নতুন সেশন সফলভাবে Firestore-এ তৈরি হয়েছে — এখন রোগীরা বুক করতে পারবেন।'
+            : 'New chamber session created and saved in Firestore — patients can now book.',
       });
     } catch (err) {
+      let msg = err instanceof Error ? err.message : 'Failed to create session.';
+      try {
+        const parsed = JSON.parse(msg);
+        if (parsed?.error) msg = parsed.error;
+      } catch {
+        // plain message
+      }
       setStatusBanner({
         type: 'error',
-        message: err instanceof Error ? err.message : 'Failed to create session.',
+        message: msg,
       });
+    } finally {
+      setCreatingSession(false);
     }
   }
 
@@ -555,6 +599,8 @@ export function AdminSchedulesTab({
               <input
                 type="text"
                 required
+                minLength={2}
+                maxLength={100}
                 placeholder="Session Name (e.g. Morning Session)"
                 value={newSched.label}
                 onChange={(e) => setNewSched({ ...newSched, label: e.target.value })}
@@ -563,6 +609,8 @@ export function AdminSchedulesTab({
               <input
                 type="text"
                 required
+                minLength={2}
+                maxLength={80}
                 placeholder="Display Time (e.g. 11:00 AM)"
                 value={newSched.displayTime}
                 onChange={(e) => setNewSched({ ...newSched, displayTime: e.target.value })}
@@ -575,6 +623,20 @@ export function AdminSchedulesTab({
                 placeholder="Max Limit (blank = no limit)"
                 value={newSched.maxCapacity}
                 onChange={(e) => setNewSched({ ...newSched, maxCapacity: e.target.value })}
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm tabular-nums"
+              />
+              <input
+                type="time"
+                aria-label="Start time"
+                value={newSched.startTime}
+                onChange={(e) => setNewSched({ ...newSched, startTime: e.target.value })}
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm tabular-nums"
+              />
+              <input
+                type="time"
+                aria-label="End time"
+                value={newSched.endTime}
+                onChange={(e) => setNewSched({ ...newSched, endTime: e.target.value })}
                 className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm tabular-nums"
               />
             </div>
@@ -592,7 +654,7 @@ export function AdminSchedulesTab({
                           ...prev,
                           weekdays: active
                             ? prev.weekdays.filter((x) => x !== w.val)
-                            : [...prev.weekdays, w.val],
+                            : [...prev.weekdays, w.val].sort((a, b) => a - b),
                         }))
                       }
                       className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold border ${
@@ -608,9 +670,11 @@ export function AdminSchedulesTab({
               </div>
               <button
                 type="submit"
-                className="min-h-[42px] px-5 rounded-lg bg-[#0B3B66] text-white text-sm font-semibold hover:bg-[#0E4D85]"
+                disabled={creatingSession}
+                className="min-h-[42px] px-5 rounded-lg bg-[#0B3B66] text-white text-sm font-semibold hover:bg-[#0E4D85] inline-flex items-center gap-1.5 disabled:opacity-70"
               >
-                {lang === 'bn' ? 'সেশন তৈরি করুন' : 'Create Session'}
+                {creatingSession && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{lang === 'bn' ? 'সেশন তৈরি করুন' : 'Create Session'}</span>
               </button>
             </div>
           </form>
