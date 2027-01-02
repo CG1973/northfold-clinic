@@ -197,7 +197,11 @@ service cloud.firestore {
 
     function matchesClinicBookingPrefix(clinicId, confirmationId) {
       return !('bookingPrefix' in get(/databases/$(database)/documents/clinics/$(clinicId)).data) ||
-        confirmationId.matches('^' + get(/databases/$(database)/documents/clinics/$(clinicId)).data.bookingPrefix + '-[0-9]{6}-[A-Z0-9]{6}$');
+        get(/databases/$(database)/documents/clinics/$(clinicId)).data.bookingPrefix == null ||
+        (
+          get(/databases/$(database)/documents/clinics/$(clinicId)).data.bookingPrefix is string &&
+          confirmationId.matches('^' + get(/databases/$(database)/documents/clinics/$(clinicId)).data.bookingPrefix + '-[0-9]{6}-[A-Z0-9]{6}$')
+        );
     }
 
     // Legacy Suraksha UID-backed admin check (removed unconditional Master Admin and email fallbacks).

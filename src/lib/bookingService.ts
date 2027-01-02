@@ -30,7 +30,7 @@ import {
   isValidIndianPhone,
   normalizeIndianPhone,
 } from './dateUtils';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import type {
   Appointment,
   BookingLookupReceipt,
@@ -468,6 +468,22 @@ export interface BookingError extends Error {
   messageBn?: string;
 }
 
+const BOOKING_ERROR_CODES = new Set<NonNullable<BookingError['code']>>([
+  'INVALID_INPUT',
+  'DUPLICATE',
+  'FULL',
+  'DISABLED',
+  'NO_SLOTS',
+  'PERMISSION',
+  'UNKNOWN',
+]);
+
+function isBookingError(err: unknown): err is BookingError {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && BOOKING_ERROR_CODES.has(code as NonNullable<BookingError['code']>);
+}
+
 function createBookingError(
   code: NonNullable<BookingError['code']>,
   messageEn: string,
@@ -680,36 +696,55 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
       };
     });
   } catch (err) {
-    if ((err as BookingError).code) throw err;
+    if (isBookingError(err)) throw err;
 
+    const rawCode =
+      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code.replace(/^firestore\//, '').toLowerCase()
+        : '';
     const msg = err instanceof Error ? err.message : String(err);
     const lower = msg.toLowerCase();
-    if (lower.includes('already exists')) {
+    if (rawCode === 'already-exists' || lower.includes('already exists')) {
       throw createBookingError(
         'DUPLICATE',
         `A booking already exists with mobile number ${phone10} for ${input.doctor.name} (${liveSchedule.label}) on ${chosenDate}.`,
         `${phone10} নম্বর দিয়ে ${chosenDate} তারিখে এই ডাক্তার ও সেশনে ইতিমধ্যেই একটি বুকিং রয়েছে।`
       );
     }
-    if (lower.includes('permission')) {
+    if (rawCode === 'permission-denied' || lower.includes('permission') || lower.includes('insufficient')) {
       const targetClinicId = paths.isLegacyRoot ? 'suraksha' : paths.clinicId;
+      let govDetail = '';
+      if (!paths.isLegacyRoot && auth.currentUser) {
+        try {
+          const govSnap = await getDoc(doc(db, 'clinics', paths.clinicId));
+          if (!govSnap.exists()) {
+            govDetail = ` [clinics/${paths.clinicId}: MISSING]`;
+          } else {
+            const g = govSnap.data() as { status?: unknown; bookingPrefix?: unknown };
+            govDetail = ` [clinics/${paths.clinicId}: status=${String(g.status ?? 'missing')}, prefix=${String(g.bookingPrefix ?? 'missing')}, expectedPrefix=${clinicPrefix}]`;
+          }
+        } catch {
+          govDetail = ` [clinics/${paths.clinicId}: unreadable]`;
+        }
+      }
+      const diag = ` [clinic=${targetClinicId}, src=${input.bookingSource}, date=${chosenDate}, sess=${liveSchedule.sessionId}, code=${rawCode || 'unknown'}]${govDetail}`;
       if (input.bookingSource === 'walk-in') {
         throw createBookingError(
           'PERMISSION',
-          `Walk-in booking denied (permission-denied). Your signed-in account is not assigned as Owner/Admin for "${targetClinicId}" in Firestore. Open /master → ${targetClinicId} → Owner → "Use my account" → Assign Owner, then retry.`,
-          `ওয়াক-ইন বুকিংয়ে অনুমতি নেই (permission-denied)। আপনার অ্যাকাউন্ট "${targetClinicId}" ক্লিনিকের Owner/Admin হিসেবে যুক্ত নেই। /master পেজে গিয়ে "${targetClinicId}" → Owner → "Use my account" → Assign Owner করে আবার চেষ্টা করুন।`
+          `Walk-in booking denied (permission-denied). Your signed-in account is not assigned as Owner/Admin for "${targetClinicId}" in Firestore. Open /master → ${targetClinicId} → Assign Me, then retry.${diag}`,
+          `ওয়াক-ইন বুকিংয়ে অনুমতি নেই (permission-denied)। আপনার অ্যাকাউন্ট "${targetClinicId}" ক্লিনিকের Owner/Admin হিসেবে যুক্ত নেই। /master পেজে গিয়ে "${targetClinicId}" → Assign Me করে আবার চেষ্টা করুন।${diag}`
         );
       }
       const clinicHint = paths.isLegacyRoot
-        ? ' (Check that the doctor schedule is Open and no duplicate booking exists.)'
-        : ` (Admin hint: check /master that "${paths.clinicId}" has status = active, bookingPrefix = "${clinicPrefix}", and this doctor's schedule is Open.)`;
+        ? ' (Check that the doctor schedule is Open and no duplicate booking exists for this mobile number.)'
+        : ` (Check in /master that "${paths.clinicId}" has status=active, bookingPrefix="${clinicPrefix}", and this doctor's schedule is Open.)`;
       const clinicHintBn = paths.isLegacyRoot
-        ? ' (ডাক্তারের সেশন Open আছে কিনা এবং একই নম্বরে আগে বুকিং হয়েছে কিনা যাচাই করুন।)'
-        : ` (অ্যাডমিন যাচাই করুন: /master পেজে "${paths.clinicId}" ক্লিনিকের status = active, bookingPrefix = "${clinicPrefix}" এবং ডাক্তারের সেশনটি Open আছে কিনা।)`;
+        ? ' (ডাক্তারের সেশন Open আছে কিনা এবং একই মোবাইল নম্বরে আগে বুকিং হয়েছে কিনা যাচাই করুন।)'
+        : ` (/master পেজে "${paths.clinicId}" ক্লিনিকের status=active, bookingPrefix="${clinicPrefix}" এবং ডাক্তারের সেশন Open আছে কিনা যাচাই করুন।)`;
       throw createBookingError(
         'PERMISSION',
-        `Could not save booking. Either a booking already exists with mobile ${phone10} on ${chosenDate}, or clinic booking settings prevented saving.${clinicHint}`,
-        `বুকিং সংরক্ষণ করা যায়নি। ${phone10} নম্বরে ${chosenDate} তারিখে ইতিমধ্যেই বুকিং থাকতে পারে, অথবা ক্লিনিকের বুকিং সেটিংসে সমস্যা আছে।${clinicHintBn}`
+        `Could not save booking. Either a booking already exists with mobile ${phone10} on ${chosenDate}, or clinic booking settings prevented saving.${clinicHint}${diag}`,
+        `বুকিং সংরক্ষণ করা যায়নি। ${phone10} নম্বরে ${chosenDate} তারিখে ইতিমধ্যেই বুকিং থাকতে পারে, অথবা ক্লিনিকের বুকিং সেটিংসে সমস্যা আছে।${clinicHintBn}${diag}`
       );
     }
 
