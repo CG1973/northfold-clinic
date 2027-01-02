@@ -43,7 +43,7 @@ import {
 import { resolveClinicCollectionPaths } from '../lib/clinicCollectionPaths';
 import { CLINIC_INFO } from '../lib/clinicData';
 import { formatReadableDate, formatShortDate, getTodayIST } from '../lib/dateUtils';
-import { auth, db } from '../lib/firebase';
+import { auth, db, formatFirestoreErrorForUser } from '../lib/firebase';
 import { statusLabel } from '../lib/i18n';
 import { downloadAppointmentsCsv, downloadDoctorReportPdf } from '../lib/pdfService';
 import type { DoctorPhotoImportDraft } from '../lib/saasServiceInterfaces';
@@ -83,6 +83,7 @@ interface Props {
   onToggleLang: () => void;
   onLoggedOut: () => void;
   onRefreshPublic: () => Promise<void>;
+  clinicHealthWarning?: string | null;
   photoDrafts?: DoctorPhotoImportDraft[];
   onAddPhotoDrafts?: (drafts: DoctorPhotoImportDraft[]) => void;
   onRemovePhotoDraft?: (key: string) => void;
@@ -154,6 +155,7 @@ export function AdminDashboard({
   onToggleLang,
   onLoggedOut,
   onRefreshPublic,
+  clinicHealthWarning,
   photoDrafts = [],
   onAddPhotoDrafts,
   onRemovePhotoDraft,
@@ -385,14 +387,10 @@ export function AdminDashboard({
             : `Updated payment status for Serial #${targetSerial} (${targetName}) to ${nextPaymentStatus.toUpperCase()}.`,
       });
     } catch (err) {
-      let msg = err instanceof Error ? err.message : 'Failed to update payment.';
-      try {
-        const parsed = JSON.parse(msg);
-        if (parsed?.error) msg = parsed.error;
-      } catch {
-        // plain message
-      }
-      setActionBanner({ type: 'error', message: msg });
+      setActionBanner({
+        type: 'error',
+        message: formatFirestoreErrorForUser(err, 'Failed to update payment.', lang),
+      });
     } finally {
       setSavingPayment(false);
       setUpdatingId(null);
@@ -420,14 +418,10 @@ export function AdminDashboard({
             : `Updated Serial #${String(apt.serialNumber).padStart(2, '0')} (${apt.patientName}) to ${statusLabel(nextStatus, 'en')}.`,
       });
     } catch (err) {
-      let msg = err instanceof Error ? err.message : 'Failed to update appointment status.';
-      try {
-        const parsed = JSON.parse(msg);
-        if (parsed?.error) msg = parsed.error;
-      } catch {
-        // plain message
-      }
-      setActionBanner({ type: 'error', message: msg });
+      setActionBanner({
+        type: 'error',
+        message: formatFirestoreErrorForUser(err, 'Failed to update appointment status.', lang),
+      });
     } finally {
       setUpdatingId(null);
     }
@@ -470,14 +464,10 @@ export function AdminDashboard({
             : `Permanently deleted Serial #${deletedSerial} (${deletedName}).`,
       });
     } catch (err) {
-      let msg = err instanceof Error ? err.message : 'Failed to delete appointment.';
-      try {
-        const parsed = JSON.parse(msg);
-        if (parsed?.error) msg = parsed.error;
-      } catch {
-        // plain message
-      }
-      setActionBanner({ type: 'error', message: msg });
+      setActionBanner({
+        type: 'error',
+        message: formatFirestoreErrorForUser(err, 'Failed to delete appointment.', lang),
+      });
       setDeleteTarget(null);
     } finally {
       setDeleting(false);
@@ -727,6 +717,12 @@ export function AdminDashboard({
 
         {/* Main Content */}
         <main className="flex-1 p-4 sm:p-6 space-y-6 min-w-0">
+          {clinicHealthWarning && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs sm:text-sm text-amber-950 flex items-start gap-2.5 no-print">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-700" />
+              <p className="font-medium leading-relaxed break-words">{clinicHealthWarning}</p>
+            </div>
+          )}
           {loadError && (
             <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-xs sm:text-sm text-red-900 flex flex-col sm:flex-row sm:items-start justify-between gap-3 no-print">
               <div className="flex items-start gap-2.5">

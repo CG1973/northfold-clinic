@@ -63,6 +63,38 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatFirestoreErrorForUser(
+  err: unknown,
+  fallback: string,
+  lang: 'en' | 'bn' = 'en'
+): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+    if (parsed && typeof parsed.error === 'string') {
+      const details = [
+        parsed.operationType ? `op=${parsed.operationType}` : '',
+        parsed.path ? `path=${parsed.path}` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const lower = parsed.error.toLowerCase();
+      if (lower.includes('permission') || lower.includes('insufficient')) {
+        const hint =
+          lang === 'bn'
+            ? 'যাচাই করুন: /master পেজে ক্লিনিকের status=active, bookingPrefix সঠিক আছে কিনা এবং আপনার অ্যাকাউন্ট Owner/Admin হিসেবে যুক্ত ও email verified আছে কিনা।'
+            : 'Check /master: clinic status=active, matching bookingPrefix, your account assigned as Owner/Admin, and verified email.';
+        return `${parsed.error}${details ? ` (${details})` : ''} — ${hint}`;
+      }
+      return details ? `${parsed.error} (${details})` : parsed.error;
+    }
+  } catch {
+    // Plain error message
+  }
+  return raw;
+}
+
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'clinic_settings', 'main'));

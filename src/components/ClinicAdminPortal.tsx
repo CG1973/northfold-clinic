@@ -87,6 +87,7 @@ export function ClinicAdminPortal({
   const [slotsById, setSlotsById] = useState<Record<string, DailySlot>>({});
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [settings, setSettings] = useState<ClinicSettings | null>(null);
+  const [clinicHealthWarning, setClinicHealthWarning] = useState<string | null>(null);
   const [tenantDataLoaded, setTenantDataLoaded] = useState(false);
 
   const clinicName = lang === 'bn' && clinic.nameBn ? clinic.nameBn : clinic.name;
@@ -120,12 +121,63 @@ export function ClinicAdminPortal({
       setSlotsById(map);
       setHolidays(holidaySnap.docs.map((d) => d.data() as Holiday));
       setSettings(settingsSnap.exists() ? (settingsSnap.data() as ClinicSettings) : null);
+
+      // Authenticated governance health check for this tenant (explains permission-denied causes clearly)
+      try {
+        const govSnap = await getDoc(doc(db, 'clinics', clinic.clinicId));
+        if (!govSnap.exists()) {
+          setClinicHealthWarning(
+            lang === 'bn'
+              ? `Firestore-এ "/clinics/${clinic.clinicId}" ডকুমেন্টটি এখনও নেই — তাই রোগীরা অ্যাপয়েন্টমেন্ট বুক করতে পারবে না (permission-denied)। /master পেজে গিয়ে "${clinic.name}" রেজিস্টার করুন (status: active, prefix: ${clinic.bookingPrefix || 'SUN'})।`
+              : `Firestore document "/clinics/${clinic.clinicId}" does not exist yet — patient bookings will fail with permission-denied. Open /master and register "${clinic.name}" (status: active, prefix: ${clinic.bookingPrefix || 'SUN'}).`
+          );
+        } else {
+          const gov = govSnap.data() as {
+            status?: string;
+            bookingPrefix?: string;
+            managementService?: { mode?: string; ownerAuthorized?: boolean; authorizationScope?: string[] };
+          };
+          const warnings: string[] = [];
+          if (gov.status !== 'active') {
+            warnings.push(
+              lang === 'bn'
+                ? `ক্লিনিকের status এখন "${gov.status || 'missing'}" (বুকিং চালু করতে "active" হতে হবে)।`
+                : `Clinic status is "${gov.status || 'missing'}" (must be "active" for bookings).`
+            );
+          }
+          const expectedPrefix = (clinic.bookingPrefix || '').trim().toUpperCase();
+          if (expectedPrefix && typeof gov.bookingPrefix === 'string' && gov.bookingPrefix.trim().toUpperCase() !== expectedPrefix) {
+            warnings.push(
+              lang === 'bn'
+                ? `Booking Prefix মিলছে না: Firestore-এ "${gov.bookingPrefix}", অ্যাপে "${expectedPrefix}"। /master → Manage থেকে ঠিক করুন।`
+                : `Booking Prefix mismatch: Firestore has "${gov.bookingPrefix}", app expects "${expectedPrefix}". Fix in /master → Manage.`
+            );
+          }
+          const isMasterOnly =
+            sessionRole.role === 'master_admin' &&
+            !sessionRole.assignedClinicIds.includes(clinic.clinicId);
+          const northfoldAuthorized =
+            gov.managementService?.mode === 'NORTHFOLD_MANAGED' &&
+            gov.managementService?.ownerAuthorized === true;
+          if (isMasterOnly && !northfoldAuthorized) {
+            warnings.push(
+              lang === 'bn'
+                ? `আপনি Master Admin হিসেবে ঢুকেছেন, কিন্তু এই ক্লিনিকে আপনার UID Owner/Admin হিসেবে যুক্ত নয় (এবং Northfold Ops locked)। তাই ডাক্তার/সময়সূচি/ওয়াক-ইন বুকিংয়ে permission error আসবে — /master → Owner থেকে আপনার UID যুক্ত করুন।`
+                : `Signed in as Master Admin only, and this clinic is not authorized for Northfold Ops (nor is your UID assigned in /clinic_admins). Writes to doctors, schedules, and walk-in bookings will fail with permission-denied until assigned in /master → Owner.`
+            );
+          }
+          setClinicHealthWarning(warnings.length > 0 ? warnings.join(' ') : null);
+        }
+      } catch (govErr) {
+        console.warn(`Could not read /clinics/${clinic.clinicId} health check:`, govErr);
+        setClinicHealthWarning(null);
+      }
     } catch (err) {
       console.error(`Failed loading tenant admin data for ${clinic.clinicId}:`, err);
     } finally {
       setTenantDataLoaded(true);
     }
-  }, [clinic]);
+  }, [clinic, lang, sessionRole.assignedClinicIds, sessionRole.role]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
@@ -252,6 +304,7 @@ export function ClinicAdminPortal({
           void signOut(auth);
         }}
         onRefreshPublic={loadTenantAdminData}
+        clinicHealthWarning={clinicHealthWarning}
         photoDrafts={clinicScopedDrafts}
         onAddPhotoDrafts={onAddPhotoDrafts}
         onRemovePhotoDraft={onRemovePhotoDraft}

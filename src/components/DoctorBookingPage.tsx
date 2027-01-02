@@ -17,6 +17,7 @@ import {
 import { isLegacySurakshaClinic } from '../lib/clinicConfig';
 import { CLINIC_INFO } from '../lib/clinicData';
 import { formatReadableDate, formatWeekdays, isValidIndianPhone } from '../lib/dateUtils';
+import { formatFirestoreErrorForUser } from '../lib/firebase';
 import { statusLabel, t } from '../lib/i18n';
 import { downloadAppointmentSlipPdf } from '../lib/pdfService';
 import type {
@@ -167,10 +168,13 @@ export function DoctorBookingPage({
         setErrorMsg(bErr.messageBn);
       } else {
         setErrorMsg(
-          bErr.message ||
-            (lang === 'bn'
+          formatFirestoreErrorForUser(
+            bErr,
+            lang === 'bn'
               ? 'বুকিং সম্পন্ন করা যায়নি। পুনরায় চেষ্টা করুন।'
-              : 'Booking could not be confirmed by Firebase. Please try again.')
+              : 'Booking could not be confirmed by Firebase. Please try again.',
+            lang
+          )
         );
       }
       await onBookingCompleted();

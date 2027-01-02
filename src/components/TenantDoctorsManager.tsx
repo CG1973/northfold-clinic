@@ -15,6 +15,7 @@ import {
 import { saveScheduleAndSyncFutureSlots } from '../lib/bookingService';
 import { generateSafeId } from '../lib/crypto';
 import { formatWeekdays } from '../lib/dateUtils';
+import { formatFirestoreErrorForUser } from '../lib/firebase';
 import {
   deleteClinicDoctor,
   extractTenantDoctorErrorMessage,
@@ -323,14 +324,11 @@ export function TenantDoctorsManager({
           });
           scheduleCreated = true;
         } catch (sErr) {
-          let raw = sErr instanceof Error ? sErr.message : 'Failed to create initial schedule.';
-          try {
-            const parsed = JSON.parse(raw);
-            if (parsed?.error) raw = parsed.error;
-          } catch {
-            // plain message
-          }
-          scheduleErrMessage = raw;
+          scheduleErrMessage = formatFirestoreErrorForUser(
+            sErr,
+            'Failed to create initial schedule.',
+            lang
+          );
         }
       }
 

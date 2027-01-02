@@ -18,7 +18,7 @@ import { resolveClinicCollectionPaths } from '../lib/clinicCollectionPaths';
 import { INITIAL_DOCTORS, INITIAL_SCHEDULES } from '../lib/clinicData';
 import { generateSafeId } from '../lib/crypto';
 import { formatReadableDate, formatWeekdays, getTodayIST, isSunday } from '../lib/dateUtils';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, formatFirestoreErrorForUser, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { Clinic, Doctor, Holiday, Language, Schedule, SessionType } from '../types';
 
 interface Props {
@@ -287,14 +287,10 @@ export function AdminSchedulesTab({
         });
       }
     } catch (err) {
-      let msg = err instanceof Error ? err.message : 'Failed to save schedule to Firestore.';
-      try {
-        const parsed = JSON.parse(msg);
-        if (parsed?.error) msg = parsed.error;
-      } catch {
-        // plain message
-      }
-      setStatusBanner({ type: 'error', message: msg });
+      setStatusBanner({
+        type: 'error',
+        message: formatFirestoreErrorForUser(err, 'Failed to save schedule to Firestore.', lang),
+      });
     } finally {
       setSavingId(null);
     }
@@ -364,16 +360,9 @@ export function AdminSchedulesTab({
             : 'New chamber session created and saved in Firestore — patients can now book.',
       });
     } catch (err) {
-      let msg = err instanceof Error ? err.message : 'Failed to create session.';
-      try {
-        const parsed = JSON.parse(msg);
-        if (parsed?.error) msg = parsed.error;
-      } catch {
-        // plain message
-      }
       setStatusBanner({
         type: 'error',
-        message: msg,
+        message: formatFirestoreErrorForUser(err, 'Failed to create session.', lang),
       });
     } finally {
       setCreatingSession(false);
