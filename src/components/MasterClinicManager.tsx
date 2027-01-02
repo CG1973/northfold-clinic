@@ -293,6 +293,33 @@ export function MasterClinicManager({ actor, lang, onOpenClinicAdmin }: Props) {
     }
   }
 
+  async function handleQuickAssignSelf(clinic: Clinic) {
+    if (!actor.uid || !actor.email) {
+      openOwnerPanel(clinic);
+      return;
+    }
+    setActionError(null);
+    setActionSuccess(null);
+    setSubmitting(true);
+    try {
+      await assignClinicOwnerAccount(
+        clinic,
+        actor.uid,
+        actor.email,
+        'Master Admin',
+        actor
+      );
+      setActionSuccess(
+        `Assigned ${actor.email} as Owner/Admin for "${clinic.clinicId}". You can now manage doctors, schedules, fees, and walk-in bookings in its Admin Portal.`
+      );
+      await refreshAll();
+    } catch (err) {
+      setActionError(extractRuleSafeErrorMessage(err).message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleBootstrapClinic(kind: 'suraksha' | 'suniti') {
     setActionError(null);
     setActionSuccess(null);
@@ -1021,6 +1048,17 @@ export function MasterClinicManager({ actor, lang, onOpenClinicAdmin }: Props) {
                     <UserPlus className="w-3.5 h-3.5" />
                     Owner
                   </button>
+                  {actor.email && c.ownerUid !== actor.uid && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleQuickAssignSelf(c)}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#0F172A] text-white text-xs font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Assign Me
+                    </button>
+                  )}
                   {onOpenClinicAdmin && (
                     <button
                       type="button"

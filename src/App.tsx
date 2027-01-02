@@ -51,6 +51,7 @@ function AppInner({ route, navigate }: AppInnerProps) {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
+  const [surakshaHealthWarning, setSurakshaHealthWarning] = useState<string | null>(null);
   const [adminCheckLoading, setAdminCheckLoading] = useState(false);
 
   const [dbDoctors, setDbDoctors] = useState<Doctor[]>([]);
@@ -144,6 +145,7 @@ function AppInner({ route, navigate }: AppInnerProps) {
 
       if (!currentUser) {
         setIsAuthorizedAdmin(false);
+        setSurakshaHealthWarning(null);
         return;
       }
 
@@ -153,23 +155,53 @@ function AppInner({ route, navigate }: AppInnerProps) {
       setAdminCheckLoading(true);
       try {
         const verifiedRole = await resolveFirebaseSessionRole(currentUser, db);
+        const hasClinicAdminForSuraksha =
+          verifiedRole.assignedClinicIds.includes('suraksha') &&
+          verifiedRole.status === 'active';
         if (canAccessClinic(verifiedRole, 'suraksha')) {
           setIsAuthorizedAdmin(true);
+          if (!hasClinicAdminForSuraksha) {
+            let hasLegacyAdminDoc = false;
+            try {
+              const adminDoc = await getDoc(doc(db, 'admins', currentUser.uid));
+              hasLegacyAdminDoc = adminDoc.exists();
+            } catch {
+              hasLegacyAdminDoc = false;
+            }
+            if (!hasLegacyAdminDoc && verifiedRole.role === 'master_admin') {
+              setSurakshaHealthWarning(
+                lang === 'bn'
+                  ? `আপনি Master Admin হিসেবে ঢুকেছেন, কিন্তু Surokkha ক্লিনিকে আপনার UID Owner/Admin হিসেবে যুক্ত নয়। তাই ডাক্তার/সময়সূচি/ওয়াক-ইন বুকিংয়ে permission error আসবে — /master → Surokkha → Owner → "Use my account" → Assign Owner করুন।`
+                  : `Signed in as Master Admin only, and your UID is not assigned to Surokkha in /clinic_admins. Writes to doctors, schedules, fees, and walk-in bookings will fail with permission-denied until you assign your account in /master → Surokkha → Owner.`
+              );
+            } else {
+              setSurakshaHealthWarning(null);
+            }
+          } else {
+            setSurakshaHealthWarning(null);
+          }
         } else if (currentUser.email === 'chayan.sg@gmail.com' && currentUser.emailVerified) {
           // Legacy Phase 1 compatibility strictly for existing Suraksha root dashboard
           setIsAuthorizedAdmin(true);
+          setSurakshaHealthWarning(
+            lang === 'bn'
+              ? `আপনার অ্যাকাউন্ট (${currentUser.uid}) Firestore-এর /clinic_admins-এ Surokkha ক্লিনিকে যুক্ত নয়। /master → Surokkha → Owner থেকে আপনার UID যুক্ত করুন, নাহলে ওয়াক-ইন বুকিং ও সেভ কাজ করবে না।`
+              : `Your account (${currentUser.uid}) is not assigned to Surokkha in /clinic_admins yet. Open /master → Surokkha → Owner and assign your account to enable walk-in bookings and saves.`
+          );
         } else {
           const adminDoc = await getDoc(doc(db, 'admins', currentUser.uid));
           setIsAuthorizedAdmin(adminDoc.exists());
+          setSurakshaHealthWarning(null);
         }
       } catch {
         setIsAuthorizedAdmin(false);
+        setSurakshaHealthWarning(null);
       } finally {
         setAdminCheckLoading(false);
       }
     });
     return unsub;
-  }, []);
+  }, [lang]);
 
   // Strict route protection redirects between /admin and /admin/dashboard
   useEffect(() => {
@@ -399,6 +431,7 @@ function AppInner({ route, navigate }: AppInnerProps) {
         slotsById={slotsById}
         holidays={holidays}
         settings={settings}
+        clinicHealthWarning={surakshaHealthWarning}
         lang={lang}
         onToggleLang={toggleLang}
         onLoggedOut={() => navigate({ view: 'admin-login' }, true)}

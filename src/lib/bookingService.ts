@@ -692,11 +692,19 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
       );
     }
     if (lower.includes('permission')) {
+      const targetClinicId = paths.isLegacyRoot ? 'suraksha' : paths.clinicId;
+      if (input.bookingSource === 'walk-in') {
+        throw createBookingError(
+          'PERMISSION',
+          `Walk-in booking denied (permission-denied). Your signed-in account is not assigned as Owner/Admin for "${targetClinicId}" in Firestore. Open /master → ${targetClinicId} → Owner → "Use my account" → Assign Owner, then retry.`,
+          `ওয়াক-ইন বুকিংয়ে অনুমতি নেই (permission-denied)। আপনার অ্যাকাউন্ট "${targetClinicId}" ক্লিনিকের Owner/Admin হিসেবে যুক্ত নেই। /master পেজে গিয়ে "${targetClinicId}" → Owner → "Use my account" → Assign Owner করে আবার চেষ্টা করুন।`
+        );
+      }
       const clinicHint = paths.isLegacyRoot
-        ? ''
+        ? ' (Check that the doctor schedule is Open and no duplicate booking exists.)'
         : ` (Admin hint: check /master that "${paths.clinicId}" has status = active, bookingPrefix = "${clinicPrefix}", and this doctor's schedule is Open.)`;
       const clinicHintBn = paths.isLegacyRoot
-        ? ''
+        ? ' (ডাক্তারের সেশন Open আছে কিনা এবং একই নম্বরে আগে বুকিং হয়েছে কিনা যাচাই করুন।)'
         : ` (অ্যাডমিন যাচাই করুন: /master পেজে "${paths.clinicId}" ক্লিনিকের status = active, bookingPrefix = "${clinicPrefix}" এবং ডাক্তারের সেশনটি Open আছে কিনা।)`;
       throw createBookingError(
         'PERMISSION',
