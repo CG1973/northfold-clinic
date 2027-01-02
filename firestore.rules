@@ -63,9 +63,15 @@ service cloud.firestore {
       return isVerifiedEmail() &&
         isValidId(clinicId) &&
         exists(/databases/$(database)/documents/clinic_admins/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/clinic_admins/$(request.auth.uid)).data.role == 'clinic_admin' &&
-        get(/databases/$(database)/documents/clinic_admins/$(request.auth.uid)).data.status == 'active' &&
-        clinicId in get(/databases/$(database)/documents/clinic_admins/$(request.auth.uid)).data.assignedClinicIds;
+        isActiveClinicAdminData(get(/databases/$(database)/documents/clinic_admins/$(request.auth.uid)).data, clinicId);
+    }
+
+    function isActiveClinicAdminData(adminData, clinicId) {
+      return adminData is map &&
+        adminData.get('role', '') == 'clinic_admin' &&
+        adminData.get('status', '') == 'active' &&
+        adminData.get('assignedClinicIds', []) is list &&
+        clinicId in adminData.get('assignedClinicIds', []);
     }
 
     // Strict fail-closed clinic owner check: requires existing clinic doc with explicit ownerUid binding.
@@ -81,19 +87,41 @@ service cloud.firestore {
     function clinicIsActive(clinicId) {
       return isValidId(clinicId) &&
         exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
-        get(/databases/$(database)/documents/clinics/$(clinicId)).data.status == 'active';
+        get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('status', '') == 'active';
+    }
+
+    function hasNorthfoldAnyAuth(clinicData) {
+      return clinicData is map &&
+        clinicData.get('managementService', {}) is map &&
+        clinicData.get('managementService', {}).get('mode', 'SELF_MANAGED') == 'NORTHFOLD_MANAGED' &&
+        clinicData.get('managementService', {}).get('ownerAuthorized', false) == true;
+    }
+
+    function hasNorthfoldScope(clinicData, scope) {
+      return hasNorthfoldAnyAuth(clinicData) &&
+        clinicData.get('managementService', {}).get('authorizationScope', []) is list &&
+        scope in clinicData.get('managementService', {}).get('authorizationScope', []);
+    }
+
+    function hasNorthfoldAnyScope(clinicData, scopeA, scopeB) {
+      return hasNorthfoldAnyAuth(clinicData) &&
+        clinicData.get('managementService', {}).get('authorizationScope', []) is list &&
+        (
+          scopeA in clinicData.get('managementService', {}).get('authorizationScope', []) ||
+          scopeB in clinicData.get('managementService', {}).get('authorizationScope', [])
+        );
     }
 
     function isNorthfoldAnyAuthorizedFor(clinicId) {
       return isValidId(clinicId) &&
         exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
-        get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('managementService', {}).get('mode', 'SELF_MANAGED') == 'NORTHFOLD_MANAGED' &&
-        get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('managementService', {}).get('ownerAuthorized', false) == true;
+        hasNorthfoldAnyAuth(get(/databases/$(database)/documents/clinics/$(clinicId)).data);
     }
 
     function isNorthfoldAuthorizedFor(clinicId, scope) {
-      return isNorthfoldAnyAuthorizedFor(clinicId) &&
-        scope in get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('managementService', {}).get('authorizationScope', []);
+      return isValidId(clinicId) &&
+        exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
+        hasNorthfoldScope(get(/databases/$(database)/documents/clinics/$(clinicId)).data, scope);
     }
 
     // Master Admin operational access is strictly gated by NORTHFOLD_MANAGED + explicit owner authorization (+ scope).
@@ -109,11 +137,8 @@ service cloud.firestore {
         isClinicAdminFor(clinicId) ||
         (
           isMasterAdmin() &&
-          isNorthfoldAnyAuthorizedFor(clinicId) &&
-          (
-            scopeA in get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('managementService', {}).get('authorizationScope', []) ||
-            scopeB in get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('managementService', {}).get('authorizationScope', [])
-          )
+          exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
+          hasNorthfoldAnyScope(get(/databases/$(database)/documents/clinics/$(clinicId)).data, scopeA, scopeB)
         )
       );
     }
@@ -195,13 +220,21 @@ service cloud.firestore {
         !exists(/databases/$(database)/documents/clinics/$(clinicId)/holidays/$(dateStr + '__' + docId));
     }
 
-    function matchesClinicBookingPrefix(clinicId, confirmationId) {
-      return !('bookingPrefix' in get(/databases/$(database)/documents/clinics/$(clinicId)).data) ||
-        get(/databases/$(database)/documents/clinics/$(clinicId)).data.bookingPrefix == null ||
+    function hasMatchingPrefixData(clinicData, confirmationId) {
+      return !(clinicData is map) ||
+        !('bookingPrefix' in clinicData) ||
+        clinicData.bookingPrefix == null ||
         (
-          get(/databases/$(database)/documents/clinics/$(clinicId)).data.bookingPrefix is string &&
-          confirmationId.matches('^' + get(/databases/$(database)/documents/clinics/$(clinicId)).data.bookingPrefix + '-[0-9]{6}-[A-Z0-9]{6}$')
+          clinicData.bookingPrefix is string &&
+          confirmationId.matches('^' + clinicData.bookingPrefix + '-[0-9]{6}-[A-Z0-9]{6}$')
         );
+    }
+
+    function matchesClinicBookingPrefix(clinicId, confirmationId) {
+      return hasMatchingPrefixData(
+        get(/databases/$(database)/documents/clinics/$(clinicId)).data,
+        confirmationId
+      );
     }
 
     // Legacy Suraksha UID-backed admin check (removed unconditional Master Admin and email fallbacks).
@@ -226,11 +259,8 @@ service cloud.firestore {
       return isSurakshaLegacyAdmin() ||
         (
           isMasterAdmin() &&
-          isNorthfoldAnyAuthorizedFor('suraksha') &&
-          (
-            scopeA in get(/databases/$(database)/documents/clinics/suraksha).data.get('managementService', {}).get('authorizationScope', []) ||
-            scopeB in get(/databases/$(database)/documents/clinics/suraksha).data.get('managementService', {}).get('authorizationScope', [])
-          )
+          exists(/databases/$(database)/documents/clinics/suraksha) &&
+          hasNorthfoldAnyScope(get(/databases/$(database)/documents/clinics/suraksha).data, scopeA, scopeB)
         );
     }
 
@@ -859,6 +889,87 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    // Single-fetch helpers to minimize repeated get()/getAfter() call sites inside atomic booking rules
+    function hasMatchingActiveSchedule(schedData, slotData) {
+      return schedData is map &&
+        schedData.isEnabled == true &&
+        schedData.doctorId == slotData.doctorId &&
+        slotData.maxCapacity == schedData.maxCapacity;
+    }
+
+    function tenantSlotAfterMatches(slotData, clinicId, aptData) {
+      return slotData is map &&
+        slotData.clinicId == clinicId &&
+        slotData.doctorId == aptData.doctorId &&
+        slotData.sessionId == aptData.sessionId &&
+        slotData.appointmentDate == aptData.appointmentDate &&
+        slotData.lastSerial == aptData.serialNumber &&
+        slotData.updatedAt == request.time;
+    }
+
+    function tenantLookupAfterMatches(lookupData, clinicId, appointmentId, aptData) {
+      return lookupData is map &&
+        lookupData.clinicId == clinicId &&
+        lookupData.appointmentId == appointmentId &&
+        lookupData.confirmationId == aptData.confirmationId &&
+        lookupData.serialNumber == aptData.serialNumber &&
+        lookupData.createdAt == request.time;
+    }
+
+    function tenantVerifyAfterMatches(verifyData, clinicId, appointmentId, aptData) {
+      return verifyData is map &&
+        verifyData.clinicId == clinicId &&
+        verifyData.appointmentId == appointmentId &&
+        verifyData.confirmationId == aptData.confirmationId &&
+        verifyData.serialNumber == aptData.serialNumber &&
+        verifyData.createdAt == request.time;
+    }
+
+    function tenantLockAfterMatches(lockData, clinicId, appointmentId, aptData) {
+      return lockData is map &&
+        lockData.clinicId == clinicId &&
+        lockData.appointmentId == appointmentId &&
+        lockData.confirmationId == aptData.confirmationId &&
+        lockData.serialNumber == aptData.serialNumber &&
+        lockData.doctorId == aptData.doctorId &&
+        lockData.sessionId == aptData.sessionId &&
+        lockData.appointmentDate == aptData.appointmentDate &&
+        lockData.createdAt == request.time;
+    }
+
+    function tenantAptAfterMatchesLookup(aptData, clinicId, lookupId, lookupData) {
+      return aptData is map &&
+        aptData.clinicId == clinicId &&
+        aptData.appointmentId == lookupData.appointmentId &&
+        aptData.createdAt == request.time &&
+        aptData.lookupHash == lookupId &&
+        aptData.confirmationId == lookupData.confirmationId &&
+        aptData.serialNumber == lookupData.serialNumber;
+    }
+
+    function tenantAptAfterMatchesVerify(aptData, clinicId, verifyId, verifyData) {
+      return aptData is map &&
+        aptData.clinicId == clinicId &&
+        aptData.appointmentId == verifyData.appointmentId &&
+        aptData.createdAt == request.time &&
+        aptData.verifyHash == verifyId &&
+        aptData.confirmationId == verifyData.confirmationId &&
+        aptData.serialNumber == verifyData.serialNumber;
+    }
+
+    function tenantAptAfterMatchesLock(aptData, clinicId, lockId, lockData) {
+      return aptData is map &&
+        aptData.clinicId == clinicId &&
+        aptData.appointmentId == lockData.appointmentId &&
+        aptData.confirmationId == lockData.confirmationId &&
+        aptData.serialNumber == lockData.serialNumber &&
+        aptData.doctorId == lockData.doctorId &&
+        aptData.sessionId == lockData.sessionId &&
+        aptData.appointmentDate == lockData.appointmentDate &&
+        aptData.createdAt == request.time &&
+        aptData.lockHash == lockId;
+    }
+
     // Public-safe clinic profile document (STRICTLY excludes ownerUid, ownerEmail, managementService, statsSummary, maxDoctors, isLegacyRoot)
     function isValidPublicClinicProfile(data, clinicId) {
       return data.keys().hasAll(['clinicId', 'slug', 'name', 'status', 'updatedAt']) &&
@@ -1031,11 +1142,7 @@ service cloud.firestore {
         incoming().slotId == slotId &&
         incoming().updatedAt == request.time &&
         (
-          (
-            canOperateSurakshaRoot('capacity') &&
-            (incoming().bookedCount == 0 || incoming().bookedCount == 1) &&
-            incoming().lastSerial == incoming().bookedCount
-          ) ||
+          // Public booking branch evaluated first so normal bookings never touch admin/governance docs
           (
             incoming().isOpen == true &&
             incoming().bookedCount == 1 &&
@@ -1045,9 +1152,10 @@ service cloud.firestore {
               // Case A: Schedule document already exists in Firestore (respect admin Open/Closed & optional capacity)
               (
                 exists(/databases/$(database)/documents/schedules/$(incoming().sessionId)) &&
-                get(/databases/$(database)/documents/schedules/$(incoming().sessionId)).data.isEnabled == true &&
-                get(/databases/$(database)/documents/schedules/$(incoming().sessionId)).data.doctorId == incoming().doctorId &&
-                incoming().maxCapacity == get(/databases/$(database)/documents/schedules/$(incoming().sessionId)).data.maxCapacity
+                hasMatchingActiveSchedule(
+                  get(/databases/$(database)/documents/schedules/$(incoming().sessionId)).data,
+                  incoming()
+                )
               ) ||
               // Case B: Zero-setup automatic mode (canonical 9 doctors / 11 sessions, unlimited maxCapacity == 0)
               (
@@ -1056,6 +1164,11 @@ service cloud.firestore {
                 incoming().maxCapacity == 0
               )
             )
+          ) ||
+          (
+            canOperateSurakshaRoot('capacity') &&
+            (incoming().bookedCount == 0 || incoming().bookedCount == 1) &&
+            incoming().lastSerial == incoming().bookedCount
           )
         );
       allow update: if isValidId(slotId) && isValidDailySlot(incoming()) &&
@@ -1065,13 +1178,7 @@ service cloud.firestore {
         incoming().appointmentDate == existing().appointmentDate &&
         incoming().updatedAt == request.time &&
         (
-          // Tier 1: Admin explicit capacity/status override (never decrement lastSerial!)
-          (
-            canOperateSurakshaRoot('capacity') &&
-            incoming().lastSerial >= existing().lastSerial &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['maxCapacity', 'isOpen', 'bookedCount', 'lastSerial', 'updatedAt'])
-          ) ||
-          // Tier 2: Atomic booking increment (+1 only, respects optional maxCapacity when > 0, respects holidays & session enabled)
+          // Tier 2 (booking increment) evaluated first so normal bookings never touch admin/governance docs
           (
             existing().isOpen == true &&
             incoming().bookedCount == existing().bookedCount + 1 &&
@@ -1083,6 +1190,12 @@ service cloud.firestore {
               get(/databases/$(database)/documents/schedules/$(existing().sessionId)).data.isEnabled == true
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'lastSerial', 'updatedAt'])
+          ) ||
+          // Tier 1: Admin explicit capacity/status override (never decrement lastSerial!)
+          (
+            canOperateSurakshaRoot('capacity') &&
+            incoming().lastSerial >= existing().lastSerial &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['maxCapacity', 'isOpen', 'bookedCount', 'lastSerial', 'updatedAt'])
           )
         );
       allow delete: if false;
@@ -1438,11 +1551,7 @@ service cloud.firestore {
           incoming().slotId == slotId &&
           incoming().updatedAt == request.time &&
           (
-            (
-              canOperateClinicData(clinicId, 'capacity') &&
-              (incoming().bookedCount == 0 || incoming().bookedCount == 1) &&
-              incoming().lastSerial == incoming().bookedCount
-            ) ||
+            // Public booking branch evaluated first so normal bookings never touch admin/governance docs
             (
               clinicIsActive(clinicId) &&
               incoming().isOpen == true &&
@@ -1450,9 +1559,15 @@ service cloud.firestore {
               incoming().lastSerial == 1 &&
               isNoClinicHoliday(clinicId, incoming().appointmentDate, incoming().doctorId) &&
               exists(/databases/$(database)/documents/clinics/$(clinicId)/schedules/$(incoming().sessionId)) &&
-              get(/databases/$(database)/documents/clinics/$(clinicId)/schedules/$(incoming().sessionId)).data.isEnabled == true &&
-              get(/databases/$(database)/documents/clinics/$(clinicId)/schedules/$(incoming().sessionId)).data.doctorId == incoming().doctorId &&
-              incoming().maxCapacity == get(/databases/$(database)/documents/clinics/$(clinicId)/schedules/$(incoming().sessionId)).data.maxCapacity
+              hasMatchingActiveSchedule(
+                get(/databases/$(database)/documents/clinics/$(clinicId)/schedules/$(incoming().sessionId)).data,
+                incoming()
+              )
+            ) ||
+            (
+              canOperateClinicData(clinicId, 'capacity') &&
+              (incoming().bookedCount == 0 || incoming().bookedCount == 1) &&
+              incoming().lastSerial == incoming().bookedCount
             )
           );
         allow update: if isValidId(clinicId) && isValidId(slotId) &&
@@ -1463,11 +1578,7 @@ service cloud.firestore {
           incoming().appointmentDate == existing().appointmentDate &&
           incoming().updatedAt == request.time &&
           (
-            (
-              canOperateClinicData(clinicId, 'capacity') &&
-              incoming().lastSerial >= existing().lastSerial &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['maxCapacity', 'isOpen', 'bookedCount', 'lastSerial', 'updatedAt'])
-            ) ||
+            // Public booking increment evaluated first so normal bookings never touch admin/governance docs
             (
               clinicIsActive(clinicId) &&
               existing().isOpen == true &&
@@ -1478,6 +1589,11 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/clinics/$(clinicId)/schedules/$(existing().sessionId)) &&
               get(/databases/$(database)/documents/clinics/$(clinicId)/schedules/$(existing().sessionId)).data.isEnabled == true &&
               incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'lastSerial', 'updatedAt'])
+            ) ||
+            (
+              canOperateClinicData(clinicId, 'capacity') &&
+              incoming().lastSerial >= existing().lastSerial &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['maxCapacity', 'isOpen', 'bookedCount', 'lastSerial', 'updatedAt'])
             )
           );
         allow delete: if false;
@@ -1509,40 +1625,33 @@ service cloud.firestore {
             incoming().bookingSource == 'online' ||
             (incoming().bookingSource == 'walk-in' && canOperateClinicData(clinicId, 'bookings'))
           ) &&
-          // 1. Daily slot atomic link (same clinic, doctor, session, date, serial, and current commit)
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/daily_slots/$(incoming().doctorId + '__' + incoming().sessionId + '__' + incoming().appointmentDate)).data.clinicId == clinicId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/daily_slots/$(incoming().doctorId + '__' + incoming().sessionId + '__' + incoming().appointmentDate)).data.doctorId == incoming().doctorId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/daily_slots/$(incoming().doctorId + '__' + incoming().sessionId + '__' + incoming().appointmentDate)).data.sessionId == incoming().sessionId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/daily_slots/$(incoming().doctorId + '__' + incoming().sessionId + '__' + incoming().appointmentDate)).data.appointmentDate == incoming().appointmentDate &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/daily_slots/$(incoming().doctorId + '__' + incoming().sessionId + '__' + incoming().appointmentDate)).data.lastSerial == incoming().serialNumber &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/daily_slots/$(incoming().doctorId + '__' + incoming().sessionId + '__' + incoming().appointmentDate)).data.updatedAt == request.time &&
-          // 2. Lookup atomic link (same clinic, appointmentId, confirmationId, serialNumber, and current commit)
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_lookups/$(incoming().lookupHash)).data.clinicId == clinicId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_lookups/$(incoming().lookupHash)).data.appointmentId == appointmentId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_lookups/$(incoming().lookupHash)).data.confirmationId == incoming().confirmationId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_lookups/$(incoming().lookupHash)).data.serialNumber == incoming().serialNumber &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_lookups/$(incoming().lookupHash)).data.createdAt == request.time &&
-          // 3. Verification atomic link (when verifyHash present: same clinic, appointmentId, confirmationId, serialNumber, and current commit)
+          tenantSlotAfterMatches(
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/daily_slots/$(incoming().doctorId + '__' + incoming().sessionId + '__' + incoming().appointmentDate)).data,
+            clinicId,
+            incoming()
+          ) &&
+          tenantLookupAfterMatches(
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_lookups/$(incoming().lookupHash)).data,
+            clinicId,
+            appointmentId,
+            incoming()
+          ) &&
           (
             !('verifyHash' in incoming()) ||
-            (
-              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_verifications/$(incoming().verifyHash)).data.clinicId == clinicId &&
-              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_verifications/$(incoming().verifyHash)).data.appointmentId == appointmentId &&
-              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_verifications/$(incoming().verifyHash)).data.confirmationId == incoming().confirmationId &&
-              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_verifications/$(incoming().verifyHash)).data.serialNumber == incoming().serialNumber &&
-              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_verifications/$(incoming().verifyHash)).data.createdAt == request.time
+            tenantVerifyAfterMatches(
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_verifications/$(incoming().verifyHash)).data,
+              clinicId,
+              appointmentId,
+              incoming()
             )
           ) &&
-          // 4. Lock atomic link (same clinic, appointmentId, confirmationId, serialNumber, doctor, session, date, and current commit)
           existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)) &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data.clinicId == clinicId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data.appointmentId == appointmentId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data.confirmationId == incoming().confirmationId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data.serialNumber == incoming().serialNumber &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data.doctorId == incoming().doctorId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data.sessionId == incoming().sessionId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data.appointmentDate == incoming().appointmentDate &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data.createdAt == request.time;
+          tenantLockAfterMatches(
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/booking_locks/$(incoming().lockHash)).data,
+            clinicId,
+            appointmentId,
+            incoming()
+          );
         allow update: if canOperateClinicData(clinicId, 'bookings') && isValidId(appointmentId) &&
           isValidTenantAppointment(incoming(), clinicId) &&
           incoming().appointmentId == existing().appointmentId &&
@@ -1571,12 +1680,12 @@ service cloud.firestore {
           incoming().bookingStatus == 'confirmed' &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.clinicId == clinicId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.appointmentId == incoming().appointmentId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.createdAt == request.time &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.lookupHash == lookupId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.confirmationId == incoming().confirmationId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.serialNumber == incoming().serialNumber;
+          tenantAptAfterMatchesLookup(
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data,
+            clinicId,
+            lookupId,
+            incoming()
+          );
         allow update: if canOperateClinicData(clinicId, 'bookings') && isValidHashId(lookupId) &&
           isValidTenantBookingLookup(incoming(), clinicId) &&
           incoming().clinicId == existing().clinicId &&
@@ -1597,12 +1706,12 @@ service cloud.firestore {
           incoming().bookingStatus == 'confirmed' &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.clinicId == clinicId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.appointmentId == incoming().appointmentId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.createdAt == request.time &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.verifyHash == verifyId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.confirmationId == incoming().confirmationId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.serialNumber == incoming().serialNumber;
+          tenantAptAfterMatchesVerify(
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data,
+            clinicId,
+            verifyId,
+            incoming()
+          );
         allow update: if canOperateClinicData(clinicId, 'bookings') && isValidHashId(verifyId) &&
           isValidTenantBookingVerification(incoming(), clinicId) &&
           incoming().clinicId == existing().clinicId &&
@@ -1621,15 +1730,13 @@ service cloud.firestore {
         allow create: if isValidId(clinicId) && isValidHashId(lockId) &&
           isValidTenantBookingLock(incoming(), clinicId) &&
           incoming().createdAt == request.time &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.clinicId == clinicId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.appointmentId == incoming().appointmentId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.confirmationId == incoming().confirmationId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.serialNumber == incoming().serialNumber &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.doctorId == incoming().doctorId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.sessionId == incoming().sessionId &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.appointmentDate == incoming().appointmentDate &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.createdAt == request.time &&
-          getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.lockHash == lockId;
+          // Cross-link verifies clinicId, appointmentId, confirmationId, serialNumber, doctorId, sessionId, appointmentDate, createdAt, lockHash
+          tenantAptAfterMatchesLock(
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data,
+            clinicId,
+            lockId,
+            incoming()
+          );
         allow update: if false;
         allow delete: if canOperateClinicData(clinicId, 'bookings') && isValidHashId(lockId);
       }
